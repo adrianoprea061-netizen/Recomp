@@ -1,63 +1,39 @@
 # ARM Recomp Launcher
 
-A small native Android prototype for importing NSP package files into an app-private library. The project is Java-based and currently has no third-party UI dependencies.
+An Android ARM64 frontend prototype for managing user-provided game files and configuring a future game-specific static recompilation runtime.
 
-> **Current status:** importer/library prototype only. It is not a Nintendo Switch emulator or a game recompilation engine. It does not decrypt protected NSPs, bypass console security, extract encrypted game content, download commercial games, or launch games.
+## Current implementation
 
-## Features in this prototype
+- Android file picker for `.nsp` files and private app storage.
+- Folder picker for an extracted game-data directory.
+- Persistent settings UI for internal resolution, output resolution preference, frame-rate cap, upscaling, anti-aliasing, compiler optimization, build worker count, ARM64 target and Vulkan driver preference.
+- GitHub Actions workflow that builds a debug APK and uploads it as an artifact.
 
-- Android Storage Access Framework file picker for user-selected `.nsp` files
-- Basic file-extension validation
-- Copy imported files into the app's private `files/game-library` directory
-- Display imported package names and file sizes
+## Important engine status
 
-## Build an APK with GitHub Actions (no Android Studio required)
+**This repository does not yet contain a static recompiler or game runtime.** The `Build` page reports this instead of pretending to compile a game. A real recompilation implementation is game- and version-specific: it needs the corresponding recompiler/code generator, native runtime, graphics API translation layer, and supported input format. A generic encrypted NSP-to-ARM64 compiler does not exist.
 
-1. Create a new, empty repository on GitHub.
-2. Upload the contents of this project folder to the repository's root (the `.github/workflows/android.yml` file must be included).
-3. Open the repository's **Actions** tab.
-4. Select **Android APK** and press **Run workflow**, or push a commit to `main`/`master`.
-5. When the workflow finishes, open its run and download the `arm-recomp-launcher-debug-apk` artifact.
-6. Extract the downloaded artifact ZIP. It contains `app-debug.apk`.
+The settings in this prototype are persisted as preferences, but do not change rendering or GPU drivers until a compatible runtime is integrated. Selecting a driver in an ordinary Android UI cannot replace the system driver; optional drivers need a runtime-specific loader and compatible driver binaries.
 
-The workflow uses JDK 17, Gradle 8.9, Android Gradle Plugin 8.7.3, and Android SDK 35.
+## Reference implementation
 
-## Build locally in Android Studio
+For a working example of on-device BOTW static recompilation, see [BOTWRecompAndroid](https://github.com/mamcjr/BOTWRecompAndroid). Its documented workflow supports specific game versions, expects extracted `exefs` and `romfs` data (not NSP/XCI or prod.keys), and includes its own recompiler, runtime, Vulkan renderer, resolution/upscaling settings and driver selector. It is a separate project; this launcher does not currently embed its engine.
 
-Requirements: Android Studio, JDK 17, Android SDK Platform 35, and Android Build Tools 35.0.0.
+## Build with GitHub Actions
 
-1. Open this project folder in Android Studio.
-2. Allow Gradle sync to finish.
-3. Select **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
-4. Find the debug APK at `app/build/outputs/apk/debug/app-debug.apk`.
+1. Upload the contents of this repository to the root of a GitHub repository (make sure `.github/workflows/android.yml` is included).
+2. Open **Actions** and run **Android APK** or push a commit to `main`/`master`.
+3. Download the `arm-recomp-launcher-debug-apk` artifact from the completed workflow.
 
-You can also build from a terminal with Gradle 8.9 installed:
+## Build locally
 
-```bash
-gradle --no-daemon assembleDebug
-```
+Open this folder in Android Studio and build with **Build → Build Bundle(s) / APK(s) → Build APK(s)**. The project uses Android Gradle Plugin 8.7.3, Gradle 8.9, JDK 17 and Android SDK 35.
 
-## Project structure
+## Target
 
-```text
-ArmRecompLauncher/
-├── .github/workflows/android.yml
-├── app/
-│   ├── build.gradle
-│   └── src/main/
-│       ├── AndroidManifest.xml
-│       └── java/com/armrecomp/launcher/MainActivity.java
-├── build.gradle
-├── gradle.properties
-├── settings.gradle
-└── README.md
-```
+- Android 8.0+ (API 26+)
+- `arm64-v8a` is the intended future native runtime ABI; the current Java-only prototype can be built for Android's configured ABIs.
 
-## Roadmap
+## License
 
-- [ ] Better package metadata inspection for supported, unencrypted inputs
-- [ ] Import queue, cancellation, and clearer error reporting
-- [ ] Integration with a compatible, legally usable ARM64 recompilation engine
-- [ ] Native runtime and device compatibility testing
-
-Any future engine integration must respect the engine's license and the rights attached to game files. Users must supply game data they are legally entitled to use.
+MIT. See [LICENSE](LICENSE).
