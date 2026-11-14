@@ -9,35 +9,41 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
-    private var nspUri: Uri? = null
+    private val io = Executors.newSingleThreadExecutor()
+    private val selected = mutableMapOf<Int, Uri>()
     private lateinit var report: TextView
-    private val reqNsp = 10
-    private val reqFirmware = 11
-    private val reqKeys = 12
+    private val nsp = 10
+    private val firmware = 11
+    private val keys = 12
+    private val assets = 13
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(28, 36, 28, 24)
+            setPadding(28, 34, 28, 24)
             setBackgroundColor(0xFF111722.toInt())
         }
         fun heading(s: String, size: Float) = TextView(this).apply {
             text = s; textSize = size; setTextColor(0xFFFFFFFF.toInt())
-            setPadding(0, 8, 0, 12)
+            setPadding(0, 8, 0, 10)
         }
         panel.addView(heading("ARM Recomp Launcher", 25f))
-        panel.addView(heading("Local file inspection • ARM64 integration scaffold", 14f))
-        button(panel, "Select NSP file") { choose(reqNsp) }
-        button(panel, "Select firmware (selection check only)") { choose(reqFirmware) }
-        button(panel, "Select keys file (selection check only)") { choose(reqKeys) }
-        button(panel, "Inspect NSP / PFS0") { inspect() }
+        panel.addView(heading("On-device import and recompilation workspace", 14f))
+        button(panel, "Choose NSP container") { choose(nsp) }
+        button(panel, "Choose firmware file / folder") { choose(firmware) }
+        button(panel, "Choose prod.keys file") { choose(keys) }
+        button(panel, "Choose already-accessible game assets folder") { chooseFolder(assets) }
+        button(panel, "Validate selected inputs") { validateInputs() }
+        button(panel, "Inspect NSP directory") { inspectNsp() }
+        button(panel, "Prepare recompilation job") { prepareJob() }
         button(panel, "Clear report") { report.text = "No report." }
-        panel.addView(heading("Report", 19f))
+        panel.addView(heading("Local report", 19f))
         report = TextView(this).apply {
-            text = "No file selected."; textSize = 13f
+            text = "Choose files to begin."; textSize = 13f
             setTextColor(0xFFE0E7F0.toInt()); setTextIsSelectable(true)
         }
         panel.addView(report)
@@ -53,6 +59,14 @@ class MainActivity : Activity() {
     private fun choose(code: Int) {
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        startActivityForResult(i, code)
+    }
+
+    private fun chooseFolder(code: Int) {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         }
         startActivityForResult(i, code)
     }
@@ -62,13 +76,58 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK) return
         val uri = data?.data ?: return
-        try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
-        val name = displayName(uri)
-        when (requestCode) {
-            reqNsp -> { nspUri = uri; report.text = "NSP selected: $name\nTap Inspect NSP / PFS0." }
-            reqFirmware -> report.text = "Firmware file selected: $name\nSelection recorded. This build does not install, decrypt, or process firmware."
-            reqKeys -> report.text = "Keys file selected: $name\nSelection recorded only. Key contents are not read, displayed, or used."
+        val flags = data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        try { contentResolver.takePersistableUriPermission(uri, flags) } catch (_: Exception) {}
+        selected[requestCode] = uri
+        report.text = "${label(requestCode)} selected. URI permission saved for future app sessions.\nRun Validate selected inputs."
+    }
+
+    private fun label(code: Int) = when (code) {
+        nsp -> "NSP"; firmware -> "Firmware"; keys -> "prod.keys"; assets -> "Assets folder"
+        else -> "File"
+    }
+
+    private fun validateInputs() {
+        io.execute {
+            val lines = mutableListOf<String>()
+            listOf(nsp, firmware, keys, assets).forEach { code ->
+                val uri = selected[code]
+                if (uri == null) {
+                    lines += "${label(code)}: not selected"
+                } else if (code == assets) {
+                    lines += "Assets folder: selected; Android granted access."
+                } else {
+                    val name = displayName(uri)
+                    val size = try { contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: -1L } catch (_: Exception) { -1L }
+                    val readable = try { contentResolver.openInputStream(uri)?.use { it.read() >= -1 } ?: false } catch (_: Exception) { false }
+                    lines += "${label(code)}: $name | ${if (size >= 0) "$size bytes" else "size unavailable"} | ${if (readable) "readable" else "not readable"}"
+                }
+            }
+            lines += ""
+            lines += "Security note: this validation checks selection, access and basic file metadata only. It does not inspect, display, or use cryptographic key values."
+            runOnUiThread { report.text = lines.joinToString("\n") }
         }
+    }
+
+    private fun inspectNsp() {
+        val uri = selected[nsp]
+        if (uri == null) { report.text = "Choose an NSP first."; return }
+        report.text = "Inspecting PFS0 directory on device..."
+        io.execute {
+            val result = try {
+                contentResolver.openInputStream(uri)?.use { Pfs0Inspector.inspect(it) } ?: "Could not open NSP."
+            } catch (e: Exception) { "Inspection failed: ${e.message ?: e.javaClass.simpleName}" }
+            runOnUiThread { report.text = result }
+        }
+    }
+
+    private fun prepareJob() {
+        val folder = selected[assets]
+        if (folder == null) {
+            report.text = "Select an already-accessible assets folder first. This scaffold accepts authorized, already-decrypted assets or homebrew project data."
+            return
+        }
+        report.text = RecompileJob.describe(folder.toString())
     }
 
     private fun displayName(uri: Uri): String =
@@ -76,12 +135,8 @@ class MainActivity : Activity() {
             if (it.moveToFirst()) it.getString(0) ?: "selected file" else "selected file"
         } ?: "selected file"
 
-    private fun inspect() {
-        val uri = nspUri
-        if (uri == null) { report.text = "Select an NSP file first."; return }
-        try {
-            contentResolver.openInputStream(uri)?.use { report.text = Pfs0Inspector.inspect(it) }
-                ?: run { report.text = "Unable to open file." }
-        } catch (e: Exception) { report.text = "Inspection failed: ${e.message ?: e.javaClass.simpleName}" }
+    override fun onDestroy() {
+        io.shutdown()
+        super.onDestroy()
     }
 }
