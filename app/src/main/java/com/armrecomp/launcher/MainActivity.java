@@ -94,13 +94,13 @@ public class MainActivity extends Activity {
         addGap(9);
         Button folderBtn=navButton("Select extracted game folder (exefs + romfs)"); page.addView(folderBtn,new LinearLayout.LayoutParams(-1,dp(48))); folderBtn.setOnClickListener(v -> chooseGameFolder());
         status = text(statusText,12,muted,false); status.setPadding(dp(12),dp(10),dp(12),dp(10)); status.setBackground(shape(Color.rgb(27,34,46),10)); LinearLayout.LayoutParams stp=new LinearLayout.LayoutParams(-1,-2); stp.topMargin=dp(9); page.addView(status,stp);
-        note("NSP files are currently stored as files only. This launcher does not decrypt or unpack protected NSP content. The supported recompilation workflow needs game-version-specific extracted inputs and a compatible native engine.");
+        note("NSP reader integrated: the app reads the public PFS0 directory, lists package entries and identifies NCA/ticket files without decrypting them. Encrypted NCA contents remain opaque. Static recompilation still requires compatible, lawfully prepared executable inputs and a game-specific native engine.");
         heading("IMPORTED PACKAGES");
         refreshLibrary();
     }
     private void showBuild() {
         page.removeAllViews(); heading("RECOMPILATION WORKSPACE");
-        note("A real static recompiler is game- and version-specific. It translates a supported executable into native code, then links that code with its matching runtime. A generic NSP-to-ARM64 compiler does not exist.");
+        note("The integrated NSP reader can inspect the package directory and report its NCA entries. It does not decrypt protected content. A real static recompiler is game- and version-specific: it translates supported executable inputs into native code and links them with the matching runtime. A generic NSP-to-ARM64 compiler does not exist.");
         TextView engine=text("ENGINE STATUS\nNot connected — this launcher package currently contains no game-specific recompiler binary or runtime.",13,Color.rgb(255,207,135),true);
         engine.setPadding(dp(14),dp(14),dp(14),dp(14)); engine.setBackground(shape(Color.rgb(55,43,27),12)); page.addView(engine);
         addGap(14);
@@ -112,7 +112,7 @@ public class MainActivity extends Activity {
             else statusMessage("Folder saved. Compilation is not available until a compatible game-specific recompiler/runtime is integrated into this project. No fake build will be started.");
         });
         addGap(12);
-        note("Planned build pipeline: validate supported game version → generate native C/C++ → compile for arm64-v8a → link the matching runtime → store the native build. Build output must be produced by the actual engine, not by this UI.");
+        note("Build pipeline target: validate a supported game/version profile → supply accessible executable inputs → generate or consume native C/C++ → compile for arm64-v8a → link the matching game-specific runtime. The NSP reader is integrated, but this launcher does not yet contain the BOTW recompiler/runtime itself; it will not claim a successful game build until that engine is linked.");
         status = text(statusText,12,muted,false); status.setPadding(dp(12),dp(10),dp(12),dp(10)); status.setBackground(shape(Color.rgb(27,34,46),10));
         page.addView(status);
     }
@@ -171,13 +171,24 @@ public class MainActivity extends Activity {
         if(!name.toLowerCase(Locale.ROOT).endsWith(".nsp")) { statusMessage("Choose a file with the .nsp extension."); return; }
         statusMessage("Importing " + name + "…");
         io.execute(() -> {
+            File out = null;
+            boolean copied = false;
             try {
-                String safe=name.replaceAll("[^A-Za-z0-9._-]","_"); File out=new File(gamesDir,System.currentTimeMillis()+"_"+safe);
+                String safe=name.replaceAll("[^A-Za-z0-9._-]","_"); out=new File(gamesDir,System.currentTimeMillis()+"_"+safe);
                 try(InputStream in=getContentResolver().openInputStream(uri); FileOutputStream fos=new FileOutputStream(out)) {
                     if(in==null) throw new Exception("Cannot open selected file"); byte[] buf=new byte[1024*1024]; int n; while((n=in.read(buf))!=-1) fos.write(buf,0,n);
                 }
-                runOnUiThread(() -> { statusMessage("Imported " + name + " into private storage. Package contents have not been decrypted or extracted."); if(page!=null) showLibrary(); });
-            } catch(Exception e) { runOnUiThread(() -> statusMessage("Import failed: " + e.getMessage())); }
+                copied = true;
+                NspPfs0Reader.Result packageInfo = NspPfs0Reader.read(out);
+                String parsedSummary = packageInfo.summary + " · " + size(packageInfo.totalPayloadBytes) + " listed";
+                runOnUiThread(() -> { statusMessage("Imported " + name + " · " + parsedSummary + ". NCA payloads were not decrypted."); if(page!=null) showLibrary(); });
+            } catch(Exception e) {
+                final boolean fileCopied = copied;
+                final String message = fileCopied
+                    ? "File copied, but its PFS0 directory could not be read: " + e.getMessage() + " The package remains in your library."
+                    : "Import failed: " + e.getMessage();
+                runOnUiThread(() -> { statusMessage(message); if(page!=null) showLibrary(); });
+            }
         });
     }
     private String displayName(Uri uri) {
