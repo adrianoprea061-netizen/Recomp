@@ -1,35 +1,26 @@
-# ARM Recomp Launcher v0.4.0
+# ARM Recomp Launcher — Android scaffold
 
-Android ARM64 launcher prototype with an integrated, read-only NSP/PFS0 package-directory reader and local graphics/build preferences.
+This is a starter Android Studio project for the launcher discussed in chat.
 
-## What works in this version
+## Included
+- Android app shell and Android Storage Access Framework file picker.
+- Read-only PFS0 directory parser that lists filenames and declared sizes from an NSP container.
+- Firmware and keys file selection indicators only. Secret values are not read or displayed.
+- C++/JNI ARM64 integration seam.
+- GitHub Actions workflow to build and upload a debug APK.
 
-- Import an `.nsp` file through Android's Storage Access Framework.
-- Copy the selected file into the app's private `game-library` directory.
-- Parse the public PFS0 header, file-entry table and filename string table.
-- Validate entry bounds against the package size.
-- List package filenames and sizes; count `.nca` and `.tik` entries.
-- Save graphics and build preferences locally (resolution scale, output resolution, FPS preference, upscaler preference, AA preference, optimization preference, worker preference and driver preference).
-- Select an extracted game folder for a future engine integration.
+## Not included
+- No Nintendo firmware, keys, game content, NCA decryptor, or commercial game assets.
+- No BOTW recompilation engine. The native bridge is a placeholder, not a functioning emulator or renderer.
+- No claim that this scaffold is already integrated with BOTWRecompAndroid.
 
-## Important limitations
+## Build
+Open the folder in Android Studio, allow Gradle sync, then select Build > Build APK(s).
+Alternatively push to GitHub and run the Android debug APK workflow from Actions. Download the APK from the workflow artifact.
 
-The NSP reader only reads the public container directory. It does **not** decrypt NCA content, extract protected executables, install game content, or bypass platform security. Metadata stored inside encrypted NCA files may not be readable. A PFS0 listing is not enough to recompile a game.
+Package: `dev.armrecomp.launcher`
+Minimum Android: 8.0 / API 26
+Compile and target SDK: 35
+Java/Kotlin: 17
 
-The actual game recompiler and native runtime are **not integrated into this launcher build**. Static recompilation is game- and version-specific; it requires a compatible recompiler, supported executable inputs, generated native code and the matching runtime. The current Build screen reports this limitation instead of pretending to compile a game.
-
-The graphics/driver options are saved preferences only. They do not change rendering until a compatible native renderer/runtime consumes them. Android apps cannot replace the system GPU driver globally; optional drivers require explicit support in the runtime.
-
-## Build with GitHub Actions
-
-1. Upload the repository contents to GitHub, including `.github/workflows/android.yml`.
-2. Push to `main`/`master`, or run **Actions → Android APK → Run workflow**.
-3. Download the `arm-recomp-launcher-debug-apk` artifact from the successful run.
-
-## Build locally
-
-Open the repository root in Android Studio, allow Gradle sync, then run **Build → Build APK(s)**. The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
-
-## Package format note
-
-This version supports NSP files whose package directory begins with a standard PFS0 header at byte offset zero. Unsupported or non-PFS0 layouts are retained in the library and reported as unreadable; no content decryption is attempted.
+PFS0 inspection parses only the container directory. NCA payloads are listed, not decrypted or extracted.
