@@ -31,7 +31,7 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
-         with:
+        with:
           packages: platform-tools
 
       - name: Install Android SDK packages
@@ -54,3 +54,4 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+          
