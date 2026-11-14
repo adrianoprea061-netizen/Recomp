@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.16)
+project(botw_recomp_runtime CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(GEN ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+file(GLOB GEN_SRC ${GEN}/*.cpp)
+add_executable(botw ${CMAKE_CURRENT_SOURCE_DIR}/rt.cpp ${CMAKE_CURRENT_SOURCE_DIR}/main.cpp ${GEN_SRC})
+target_include_directories(botw PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${GEN})
+target_compile_options(botw PRIVATE -O1 -fno-strict-aliasing -w)
