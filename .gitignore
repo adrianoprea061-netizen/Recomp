@@ -1,9 +1,5 @@
+app/src/main/cpp/generated/
+build/
 .gradle/
-.idea/
 local.properties
-.DS_Store
-/build/
-/app/build/
-*.iml
-.externalNativeBuild/
-.cxx/
+*.bin

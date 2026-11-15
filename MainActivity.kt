@@ -39,6 +39,8 @@ class MainActivity : Activity() {
         button(panel, "Choose already-accessible game assets folder") { chooseFolder(assets) }
         button(panel, "Validate selected inputs") { validateInputs() }
         button(panel, "Inspect NSP directory") { inspectNsp() }
+        button(panel, "Run engine self-test") { selfTest() }
+        button(panel, "Run recompiled game (image.bin)") { runGame() }
         button(panel, "Prepare recompilation job") { prepareJob() }
         button(panel, "Clear report") { report.text = "No report." }
         panel.addView(heading("Local report", 19f))
@@ -115,10 +117,34 @@ class MainActivity : Activity() {
         report.text = "Inspecting PFS0 directory on device..."
         io.execute {
             val result = try {
-                contentResolver.openInputStream(uri)?.use { Pfs0Inspector.inspect(it) } ?: "Could not open NSP."
+                if (NativeBridge.loaded) {
+                    // Native reader: 64-bit offsets via pread, no whole-file buffering.
+                    val fd = contentResolver.openFileDescriptor(uri, "r")?.detachFd()
+                    if (fd == null) "Could not open NSP." else NativeBridge.listPfs0(fd)
+                } else {
+                    contentResolver.openInputStream(uri)?.use { Pfs0Inspector.inspect(it) } ?: "Could not open NSP."
+                }
             } catch (e: Exception) { "Inspection failed: ${e.message ?: e.javaClass.simpleName}" }
             runOnUiThread { report.text = result }
         }
+    }
+
+    private fun runGame() {
+        if (!NativeBridge.loaded) { report.text = "Native library not loaded (arm64-v8a device required)."; return }
+        val image = java.io.File(getExternalFilesDir(null), "image.bin")
+        val n = NativeBridge.functionCount()
+        if (n == 0) { report.text = "No recompiled functions are linked into this build. Run the recompiler on a PC, then tools/prepare_android.py, then rebuild."; return }
+        if (!image.exists()) { report.text = "$n functions linked. image.bin not found. Copy it to:\n${image.absolutePath}"; return }
+        report.text = "$n functions linked. Running..."
+        io.execute {
+            val msg = try { NativeBridge.runGame(image.absolutePath, 0x08000000L) } catch (e: Throwable) { "failed: ${e.message}" }
+            runOnUiThread { report.text = msg }
+        }
+    }
+
+    private fun selfTest() {
+        report.text = if (NativeBridge.loaded) NativeBridge.engineStatus() + "\n\n" + NativeBridge.runSelfTests()
+                      else "Native library not loaded (arm64-v8a device required)."
     }
 
     private fun prepareJob() {

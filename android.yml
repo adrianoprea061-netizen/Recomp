@@ -5,6 +5,7 @@ on:
     branches: [main, master]
     paths:
       - "app/**"
+      - "tests/**"
       - "*.gradle.kts"
       - "gradle.properties"
       - ".github/workflows/android.yml"
@@ -20,9 +21,13 @@ jobs:
       - uses: android-actions/setup-android@v3
       - name: Install Android SDK and NDK
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "ndk;27.2.12479018"
+      - name: Engine core host tests
+        run: |
+          g++ -std=c++17 -O1 -Wall -Wextra -fsanitize=address,undefined -Iapp/src/main/cpp tests/host_test.cpp app/src/main/cpp/interp.cpp app/src/main/cpp/pfs0.cpp app/src/main/cpp/selftest.cpp -o /tmp/host_test
+          /tmp/host_test
       - name: Build debug APK
         run: gradle --no-daemon assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: ARMRecompLauncher-v0.2.0-debug
+          name: ARMRecompLauncher-v0.4.0-debug
           path: app/build/outputs/apk/debug/app-debug.apk
