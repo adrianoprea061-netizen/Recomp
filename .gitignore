@@ -1,5 +1,7 @@
-app/src/main/cpp/generated/
-build/
+/build/
 .gradle/
 local.properties
+*.apk
 *.bin
+.DS_Store
+__pycache__/
