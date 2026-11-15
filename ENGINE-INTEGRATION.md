@@ -1,23 +1,14 @@
-# Native engine integration status
+# Runtime integration status — 0.5.0
 
-This repository currently contains the Android launcher and a read-only PFS0 directory parser. It does not contain or link a game-specific static recompiler or native game runtime.
+The Android project is now a single Gradle app module. It links the repository's IR interpreter, PFS0 reader, self-tests, guest runtime and generated C++ table through one ARM64 JNI library.
 
-The upstream BOTWRecompAndroid project is a separate Breath of the Wild-specific Android port/application, not a generic NSP-to-ARM64 compiler or a drop-in library. Building its APK separately does not integrate its engine into this launcher. A real integration requires identifying and adapting its native build targets, JNI/API boundary, runtime asset expectations, game-version checks, and renderer lifecycle. Until that work is done and tested, this project deliberately reports the engine as not connected.
+## Connected features
+- Game Files setup UI with persistent SAF folder access and copy/in-place modes.
+- Native PFS0 listing.
+- `image.bin` runner and generated function count.
+- Device/process memory, OpenGL ES renderer strings, live surface timing, virtual guest map and SVC failure diagnostics.
 
-## Safe integration boundary
+## Explicitly incomplete
+`rt_svc` still fails closed and records the SVC number and argument registers. It does not emulate Horizon thread, mutex, condition-variable, IPC, event, or service-handle semantics. Those operations depend on the exact ABI and synchronization behavior expected by the target game. Do not mark these as supported until their contracts are implemented and covered by native tests.
 
-- NSP parser: reads PFS0 directory metadata and lists entries.
-- Protected NCA payloads: remain opaque; no decryption or key extraction is implemented.
-- Recompiler inputs: user-provided, already-accessible files for a supported game/version profile.
-- Native output: only report success after an actual compiler/linker process produces a verified ARM64 artifact.
-- Renderer preferences: persist now; only apply when the integrated runtime explicitly supports them.
-
-## Suggested next engineering tasks
-
-1. Choose one supported upstream engine and pin a known-good commit.
-2. Confirm its license permits the intended integration and redistribution.
-3. Identify whether it exposes a reusable library/JNI interface or only a standalone app.
-4. Add a native CMake/NDK module and JNI bridge only after that interface is confirmed.
-5. Connect validated, accessible game inputs to that engine's documented pipeline.
-6. Pass resolution/FPS/driver preferences through supported runtime APIs, not UI-only settings.
-7. Test on the target Snapdragon/Adreno device and report unsupported features explicitly.
+The live surface test is OpenGL ES only. There is no Vulkan game renderer in this launcher.

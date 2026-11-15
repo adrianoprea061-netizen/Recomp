@@ -1,14 +1,22 @@
-cmake_minimum_required(VERSION 3.22)
-project(botw_native CXX)
+cmake_minimum_required(VERSION 3.22.1)
+project(armrecomp_native LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
-set(RT ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../runtime)
-file(GLOB GEN_SRC ${CMAKE_CURRENT_SOURCE_DIR}/generated/*.cpp)
-if(NOT GEN_SRC)
-    message(STATUS "No generated sources: building with an empty function table")
-    set(GEN_SRC ${CMAKE_CURRENT_SOURCE_DIR}/table_stub.cpp)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+get_filename_component(REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../.." ABSOLUTE)
+set(RUNTIME_DIR "${REPO_ROOT}/runtime")
+file(GLOB GENERATED_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/generated/*.cpp")
+if(NOT GENERATED_SOURCES)
+    set(GENERATED_SOURCES "${REPO_ROOT}/table_stub.cpp")
 endif()
-add_library(botw_native SHARED jni_bridge.cpp ${RT}/rt.cpp ${GEN_SRC})
-target_include_directories(botw_native PRIVATE ${RT} ${CMAKE_CURRENT_SOURCE_DIR}/generated)
-# Debug builds default to -O0; the lifted code is huge, so keep it optimised.
-target_compile_options(botw_native PRIVATE -O1 -g -fno-strict-aliasing -w)
-target_link_libraries(botw_native log)
+add_library(armrecomp_native SHARED
+    "${REPO_ROOT}/interp.cpp"
+    "${REPO_ROOT}/pfs0.cpp"
+    "${REPO_ROOT}/selftest.cpp"
+    "${REPO_ROOT}/jni_bridge.cpp"
+    "${REPO_ROOT}/engine_jni.cpp"
+    "${RUNTIME_DIR}/rt.cpp"
+    ${GENERATED_SOURCES})
+target_include_directories(armrecomp_native PRIVATE "${REPO_ROOT}" "${RUNTIME_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/generated")
+target_compile_options(armrecomp_native PRIVATE -O1 -fno-strict-aliasing -Wall -Wextra)
+find_library(log-lib log)
+target_link_libraries(armrecomp_native PRIVATE ${log-lib})

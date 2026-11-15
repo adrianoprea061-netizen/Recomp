@@ -1,15 +1,20 @@
-"""Copy recompiler output into the Android project (the APK never contains game data).
-usage: python tools/prepare_android.py out/
-Then: cd android && gradle wrapper --gradle-version 8.7 && ./gradlew assembleDebug
-      adb install -r app/build/outputs/apk/debug/app-debug.apk
-      adb push out/image.bin /sdcard/Android/data/dev.botwrecomp/files/image.bin"""
+"""Copy generated C++ files into the Android app's native source directory.
+Usage: python tools/prepare_android.py OUT_DIR
+The generated executable image remains separate from the APK.
+"""
 import shutil, sys
 from pathlib import Path
 
-out = Path(sys.argv[1])
-dst = Path(__file__).resolve().parent.parent / "android/app/src/main/cpp/generated"
+if len(sys.argv) != 2:
+    raise SystemExit("usage: python tools/prepare_android.py OUT_DIR")
+out = Path(sys.argv[1]).resolve()
+src = out / "src"
+if not src.is_dir():
+    raise SystemExit(f"missing generated source directory: {src}")
+dst = Path(__file__).resolve().parents[1] / "app/src/main/cpp/generated"
 if dst.exists():
     shutil.rmtree(dst)
-shutil.copytree(out / "src", dst)
-print(f"copied {len(list(dst.glob('*.cpp')))} source files -> {dst}")
-print("image.bin stays on your PC; push it to the device with adb (see above).")
+shutil.copytree(src, dst)
+files = sorted(dst.glob("*.cpp"))
+print(f"Copied {len(files)} generated C++ files to {dst}")
+print("Copy image.bin separately to the app's external files directory; it is not embedded in the APK.")

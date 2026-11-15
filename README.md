@@ -1,25 +1,36 @@
-# ARM Recomp Launcher v0.2.0
+# ARM Recomp Launcher 0.5.0
 
-Android Studio project scaffold for an on-device ARM64 recompilation launcher.
+A single-module Android Studio project for ARM64 game-recompilation experiments. Open the repository root in Android Studio (JDK 17, Android SDK 35, NDK 27.0.12077973, CMake 3.22.1).
 
-## Added in v0.2.0
-- SAF file selection for NSP, firmware, prod.keys, and an assets directory.
-- Persistable read permissions so selected documents can remain available after app restarts.
-- On-device checks for selected file access and basic metadata.
-- Read-only PFS0 directory listing for NSP containers.
-- Recompilation job preparation screen for authorized, already-decrypted assets or homebrew project data.
-- CMake/JNI bridge compiled for arm64-v8a.
-- GitHub Actions debug APK workflow.
+## Implemented in the Android app
+- **Game Files screen:** version-profile selector, Copy / Use in place modes, Android Storage Access Framework folder selection, persisted folder access, and recursive copy into app-private external storage.
+- **NSP inspection:** native 64-bit PFS0 directory reader; NCA payloads remain opaque.
+- **Generated-code runner:** JNI entry point for an already-generated `image.bin` and generated function table.
+- **Diagnostics:** device RAM and app PSS, OpenGL ES vendor/renderer/version, a live OpenGL surface timing test with FPS and worst frame time, native function count, guest virtual address map, SVC count, last SVC and last runtime error.
+- **Build workflow:** host-side tests followed by an Android ARM64 debug APK build.
 
-## Important scope
-This project does not contain an NCA decryptor, Nintendo key processing, firmware decryption, or protected-content extraction. It does not read or display prod.keys contents. User-selected firmware and key files are currently only checked for selection/access metadata.
-
-The recompiler itself is not yet integrated. The JNI native library is a placeholder. A working static recompiler requires a compatible, licensed game-specific engine source, its native dependencies, exact input layout, and device build configuration.
+## Important limitations
+- This is a game-specific recompilation experiment, not a general NSP-to-ARM64 converter or Switch emulator.
+- The Game Files screen only stores or copies files the user can already access. It does not decrypt, unpack, or bypass protection on commercial game content.
+- The Python NCA/key-handling code already present in the supplied repository has not been expanded or wired into the Android app by this update.
+- The current Horizon SVC dispatcher deliberately reports unsupported calls with their exact SVC number and register arguments. Thread creation, synchronization, IPC, and service handles are **not yet implemented**. A guessed syscall implementation would risk corrupting game state; it must be matched against the exact target ABI and observed stop messages.
+- The graphics timing view is an OpenGL ES diagnostic surface, not a Vulkan benchmark or game renderer. The Vulkan line reports Android's package-manager feature flag only.
+- The guest address map is a virtual offset map for this runtime. Reserving a 4 GiB virtual range does not mean 4 GiB of physical RAM is committed.
+- The native runtime has not been validated on the target Poco F7. The C++ runtime and host-side engine tests passed local checks; an Android APK build was not run because Gradle and the Android SDK are not installed in this environment.
 
 ## Build
-Open this directory in Android Studio. Use JDK 17, Android SDK Platform 35, NDK 27.2.12479018, and CMake 3.22.1. Build > Build APK(s), or push to GitHub and run the Android debug APK workflow.
 
-Package: `dev.armrecomp.launcher`
-Min SDK: 26
-Target/compile SDK: 35
-Native ABI configured: arm64-v8a
+```bash
+gradle --no-daemon :app:assembleDebug
+```
+
+APK output: `app/build/outputs/apk/debug/app-debug.apk`.
+
+To place generated C++ files from a prepared output directory into the app build:
+
+```bash
+python tools/prepare_android.py OUT_DIR
+gradle --no-daemon :app:assembleDebug
+```
+
+The generated `image.bin` is kept separate from the APK and must be copied to the app's external-files directory. No game data is embedded in the APK.

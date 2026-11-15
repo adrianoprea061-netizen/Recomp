@@ -8,14 +8,14 @@
 extern "C" {
 
 JNIEXPORT jstring JNICALL
-Java_dev_armrecomp_launcher_NativeBridge_engineStatus(JNIEnv* env, jobject) {
+Java_com_armrecomp_launcher_NativeBridge_engineStatus(JNIEnv* env, jobject) {
   return env->NewStringUTF("ARM64 engine core loaded: IR interpreter + native PFS0 reader. "
                            "Game-specific lifter/runtime not integrated yet.");
 }
 
 // Takes ownership of fd (Kotlin passes ParcelFileDescriptor.detachFd()).
 JNIEXPORT jstring JNICALL
-Java_dev_armrecomp_launcher_NativeBridge_listPfs0(JNIEnv* env, jobject, jint fd) {
+Java_com_armrecomp_launcher_NativeBridge_listPfs0(JNIEnv* env, jobject, jint fd) {
   std::vector<recomp::Pfs0Entry> entries;
   std::string err;
   bool ok = recomp::parsePfs0(fd, entries, err);
@@ -34,7 +34,7 @@ Java_dev_armrecomp_launcher_NativeBridge_listPfs0(JNIEnv* env, jobject, jint fd)
 }
 
 JNIEXPORT jstring JNICALL
-Java_dev_armrecomp_launcher_NativeBridge_runSelfTests(JNIEnv* env, jobject) {
+Java_com_armrecomp_launcher_NativeBridge_runSelfTests(JNIEnv* env, jobject) {
   bool ok = false;
   std::string s = recomp::runSelfTests(&ok);
   s += ok ? "\nAll engine self-tests passed." : "\nSOME TESTS FAILED.";

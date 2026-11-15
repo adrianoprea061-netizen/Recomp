@@ -4,6 +4,7 @@
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 
 struct Ctx {
     uint64_t x[32] = {};
@@ -26,6 +27,7 @@ uint64_t rt_cntfrq();
 [[noreturn]] void rt_fail(const char* fmt, ...);
 void rt_mem_init();                     // reserves guest memory once
 size_t rt_function_count();             // number of registered recompiled functions
+std::string rt_diagnostics();
 #define RT_UNIMPL(c, pc, w) rt_unimpl((c), (pc), (w))
 
 template <class T> static inline T rt_ld(uint64_t a) { T v; memcpy(&v, g_mem + a, sizeof v); return v; }

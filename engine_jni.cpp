@@ -6,7 +6,7 @@
 #include <exception>
 #include <string>
 #include <android/log.h>
-#include "botw_rt.h"
+#include "runtime/botw_rt.h"
 
 namespace {
 struct Job { std::string path; uint64_t base; std::string result; };
@@ -38,16 +38,17 @@ void* worker(void* p) {
 }  // namespace
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_dev_armrecomp_launcher_NativeBridge_runGame(JNIEnv* env, jobject, jstring path, jlong base) {
+Java_com_armrecomp_launcher_NativeBridge_runGame(JNIEnv* env, jobject, jstring path, jlong base) {
   if (g_running.exchange(true)) return env->NewStringUTF("already running");
   const char* p = env->GetStringUTFChars(path, nullptr);
   Job job{p, (uint64_t)base, ""};
   env->ReleaseStringUTFChars(path, p);
   // Recompiled guest code recurses on the host stack: run it on a thread with a big one.
   pthread_attr_t attr; pthread_attr_init(&attr);
-  pthread_attr_setstacksize(&attr, 512ull << 20);
+  pthread_attr_setstacksize(&attr, 16ull << 20);
   pthread_t t;
-  if (pthread_create(&t, &attr, worker, &job) != 0) { g_running = false; return env->NewStringUTF("could not start worker thread (512 MiB stack)"); }
+  if (pthread_create(&t, &attr, worker, &job) != 0) { pthread_attr_destroy(&attr); g_running = false; return env->NewStringUTF("could not start worker thread (16 MiB stack)"); }
+  pthread_attr_destroy(&attr);
   pthread_join(t, nullptr);
   g_running = false;
   __android_log_print(ANDROID_LOG_INFO, "armrecomp", "%s", job.result.c_str());
@@ -55,7 +56,13 @@ Java_dev_armrecomp_launcher_NativeBridge_runGame(JNIEnv* env, jobject, jstring p
 }
 
 extern "C" JNIEXPORT jint JNICALL
-Java_dev_armrecomp_launcher_NativeBridge_functionCount(JNIEnv*, jobject) {
+Java_com_armrecomp_launcher_NativeBridge_functionCount(JNIEnv*, jobject) {
   rt_register_all();  // idempotent
   return (jint)rt_function_count();
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_armrecomp_launcher_NativeBridge_runtimeDiagnostics(JNIEnv* env, jclass) {
+  const std::string report = rt_diagnostics();
+  return env->NewStringUTF(report.c_str());
 }
