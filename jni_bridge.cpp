@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 #include "pfs0.h"
+#include "hfs0.h"
+#include "romfs.h"
 #include "selftest.h"
 
 extern "C" {
@@ -39,50 +41,36 @@ Java_com_armrecomp_launcher_NativeBridge_listPfs0(JNIEnv* env, jobject, jint fd)
 }
 
 
-static uint64_t le64(const unsigned char* p) {
-  uint64_t v = 0;
-  for (int i = 7; i >= 0; --i) v = (v << 8) | p[i];
-  return v;
+// Takes ownership of fd. Reads XCI HEAD and HFS0 partition directory metadata only.
+JNIEXPORT jstring JNICALL
+Java_com_armrecomp_launcher_NativeBridge_inspectXci(JNIEnv* env, jobject, jint fd) {
+  std::string report, err;
+  bool ok = recomp::inspectXci(fd, report, err);
+  close(fd);
+  if (!ok) report = "XCI inspection error: " + err;
+  return env->NewStringUTF(report.c_str());
 }
 
-// Takes ownership of fd. This is a structural header check only; it does not
-// extract files or implement the game's Horizon filesystem services.
+// Takes ownership of fd. Walks RomFS directory/file metadata only; payloads stay on disk.
 JNIEXPORT jstring JNICALL
 Java_com_armrecomp_launcher_NativeBridge_inspectRomfs(JNIEnv* env, jobject, jint fd) {
-  unsigned char h[0x50]{};
-  struct stat st{};
-  std::string report;
-  if (fstat(fd, &st) != 0 || st.st_size < (off_t)sizeof(h)) {
-    report = "RomFS error: file is too small or cannot be stat'ed.";
-  } else if (pread(fd, h, sizeof(h), 0) != (ssize_t)sizeof(h)) {
-    report = "RomFS error: cannot read the 0x50-byte header.";
-  } else {
-    const uint64_t fileSize = (uint64_t)st.st_size;
-    const uint64_t headerSize = le64(h + 0x00);
-    const uint64_t dirHashOff = le64(h + 0x08), dirHashSize = le64(h + 0x10);
-    const uint64_t dirMetaOff = le64(h + 0x18), dirMetaSize = le64(h + 0x20);
-    const uint64_t fileHashOff = le64(h + 0x28), fileHashSize = le64(h + 0x30);
-    const uint64_t fileMetaOff = le64(h + 0x38), fileMetaSize = le64(h + 0x40);
-    const uint64_t fileDataOff = le64(h + 0x48);
-    auto rangeOK = [fileSize](uint64_t o, uint64_t n) { return o <= fileSize && n <= fileSize - o; };
-    bool ok = headerSize >= 0x50 && headerSize <= fileSize &&
-      rangeOK(dirHashOff, dirHashSize) && rangeOK(dirMetaOff, dirMetaSize) &&
-      rangeOK(fileHashOff, fileHashSize) && rangeOK(fileMetaOff, fileMetaSize) &&
-      fileDataOff <= fileSize;
-    std::ostringstream out;
-    out << "RomFS header inspection\nFile size: " << fileSize << " bytes\n"
-        << "Header size: 0x" << std::hex << headerSize << std::dec << "\n"
-        << "Directory hash table: 0x" << std::hex << dirHashOff << " + 0x" << dirHashSize << "\n"
-        << "Directory metadata: 0x" << dirMetaOff << " + 0x" << dirMetaSize << "\n"
-        << "File hash table: 0x" << fileHashOff << " + 0x" << fileHashSize << "\n"
-        << "File metadata: 0x" << fileMetaOff << " + 0x" << fileMetaSize << "\n"
-        << "File data offset: 0x" << fileDataOff << std::dec << "\n"
-        << (ok ? "Header ranges look structurally plausible." : "Invalid header size or section range.")
-        << "\nThis does not yet provide the game's RomFS service layer.";
-    report = out.str();
-  }
+  recomp::RomFsInfo info; std::string err;
+  bool ok = recomp::inspectRomFs(fd, info, err, 80);
   close(fd);
-  return env->NewStringUTF(report.c_str());
+  std::ostringstream out;
+  if (!ok) out << "RomFS error: " << err;
+  else {
+    out << "RomFS metadata inspection\nFile size: " << info.file_size << " bytes\n"
+        << "Directories: " << info.directories << "\nFiles: " << info.files << "\n"
+        << "Directory metadata: 0x" << std::hex << info.dir_meta_offset << " + 0x" << info.dir_meta_size << "\n"
+        << "File metadata: 0x" << info.file_meta_offset << " + 0x" << info.file_meta_size << "\n"
+        << "File data offset: 0x" << info.file_data_offset << std::dec << "\n\n"
+        << "First entries (up to 80):\n";
+    for (const auto& e : info.sample)
+      out << (e.directory ? "[DIR]  " : "[FILE] ") << e.path << (e.directory ? "" : "  (" + std::to_string(e.size) + " bytes)") << "\n";
+    out << "\nMetadata only. File contents are not extracted or decrypted.";
+  }
+  return env->NewStringUTF(out.str().c_str());
 }
 
 JNIEXPORT jstring JNICALL

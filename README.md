@@ -39,5 +39,9 @@ The generated `image.bin` is kept separate from the APK and must be copied to th
 ## v0.6.0 thread HLE prototype
 See `UPDATE-NOTES-v0.6.0.md` for the supported SVC subset and important semantic limitations. This is not a full Horizon kernel and does not guarantee game boot.
 
-## v0.8.0 notes
-Route 1 now has a native RomFS header inspection action and the selected `image.bin` is passed to native code as a file descriptor instead of being copied into app storage. The preparation script validates generated sources, image.bin, and the three expected ExeFS files before staging generated C++ for CMake. This is groundwork only: complete RomFS services, ExeFS loading, graphics, audio, input, and game boot remain unfinished. See `UPDATE-NOTES-v0.8.0.md`.
+## v0.9.0 notes
+Route 1 now walks the RomFS directory and file metadata using bounded `pread()` calls, reporting counts and a sample of paths without loading the full image into memory. It validates metadata links and file payload ranges. This is not yet a general RomFS file API or Horizon filesystem service. The selected `image.bin` remains file-descriptor-backed. ExeFS loading, graphics, audio, input, and game boot remain unfinished. See `UPDATE-NOTES-v0.9.0.md`.
+
+
+## v0.10.0 notes
+Route 2 now inspects a base NSP's PFS0 directory or an XCI's HEAD/HFS0 partition directory, including a bounded listing of the XCI secure partition when present. An update NSP can be inspected separately. The optional key-file picker records only a document reference; the app never opens or reads key contents. NCA payloads remain opaque: no decryption, extraction, title-key handling, or package merging is implemented. XCI/NSP inspection is metadata-only and does not produce Route 1 RomFS/ExeFS inputs. See `UPDATE-NOTES-v0.10.0.md`.
