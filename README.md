@@ -38,3 +38,6 @@ The generated `image.bin` is kept separate from the APK and must be copied to th
 
 ## v0.6.0 thread HLE prototype
 See `UPDATE-NOTES-v0.6.0.md` for the supported SVC subset and important semantic limitations. This is not a full Horizon kernel and does not guarantee game boot.
+
+## v0.8.0 notes
+Route 1 now has a native RomFS header inspection action and the selected `image.bin` is passed to native code as a file descriptor instead of being copied into app storage. The preparation script validates generated sources, image.bin, and the three expected ExeFS files before staging generated C++ for CMake. This is groundwork only: complete RomFS services, ExeFS loading, graphics, audio, input, and game boot remain unfinished. See `UPDATE-NOTES-v0.8.0.md`.

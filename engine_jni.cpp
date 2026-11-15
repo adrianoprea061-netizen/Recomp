@@ -3,6 +3,8 @@
 #include <pthread.h>
 #include <atomic>
 #include <cstdio>
+#include <unistd.h>
+#include <sys/stat.h>
 #include <exception>
 #include <string>
 #include <android/log.h>
@@ -51,6 +53,47 @@ Java_com_armrecomp_launcher_NativeBridge_runGame(JNIEnv* env, jobject, jstring p
   pthread_attr_destroy(&attr);
   pthread_join(t, nullptr);
   g_running = false;
+  __android_log_print(ANDROID_LOG_INFO, "armrecomp", "%s", job.result.c_str());
+  return env->NewStringUTF(job.result.c_str());
+}
+
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_armrecomp_launcher_NativeBridge_runGameFd(JNIEnv* env, jobject, jint fd, jlong base) {
+  if (g_running.exchange(true)) { close(fd); return env->NewStringUTF("already running"); }
+  struct stat st{};
+  if (fstat(fd, &st) != 0 || st.st_size <= 0 || (uint64_t)base + (uint64_t)st.st_size > (1ull << 31)) {
+    close(fd); g_running = false;
+    return env->NewStringUTF("image file is empty, inaccessible, or exceeds the guest image range");
+  }
+  struct FdJob { int fd; uint64_t base; size_t size; std::string result; } job{fd, (uint64_t)base, (size_t)st.st_size, ""};
+  auto fdWorker = [](void* raw) -> void* {
+    FdJob* j = static_cast<FdJob*>(raw);
+    try {
+      rt_mem_init();
+      size_t total = j->size;
+      if (!total) rt_fail("image.bin has zero length");
+      size_t done = 0;
+      while (done < total) {
+        ssize_t n = pread(j->fd, g_mem + j->base + done, total - done, (off_t)done);
+        if (n <= 0) rt_fail("short read while loading image.bin at %zu", done);
+        done += (size_t)n;
+      }
+      rt_register_all();
+      Ctx c; c.sp = 0x30000000ull; c.tpidr_el0 = 0x31000000ull;
+      rt_call(c, j->base);
+      j->result = "entry returned normally";
+    } catch (const std::exception& e) { j->result = std::string("stopped: ") + e.what(); }
+      catch (...) { j->result = "stopped: unknown error"; }
+    close(j->fd); return nullptr;
+  };
+  pthread_attr_t attr; pthread_attr_init(&attr); pthread_attr_setstacksize(&attr, 16ull << 20);
+  pthread_t t;
+  if (pthread_create(&t, &attr, fdWorker, &job) != 0) {
+    pthread_attr_destroy(&attr); close(fd); g_running = false;
+    return env->NewStringUTF("could not start native worker thread");
+  }
+  pthread_attr_destroy(&attr); pthread_join(t, nullptr); g_running = false;
   __android_log_print(ANDROID_LOG_INFO, "armrecomp", "%s", job.result.c_str());
   return env->NewStringUTF(job.result.c_str());
 }
