@@ -106,6 +106,10 @@ def lift(w, pc):
     sf = w >> 31
     rd, rn, rm = w & 31, (w >> 5) & 31, (w >> 16) & 31
 
+    r = lift_fp(w, pc)          # scalar FP, SIMD&FP loads/stores, Advanced SIMD subset
+    if r is not None:
+        return r
+
     # ---- system / hints / barriers ----
     if (w & 0xFFFFF01F) == 0xD503201F:
         return seq(mn="hint")
@@ -375,3 +379,6 @@ def lift(w, pc):
             ext = extend(rm, {2: 2, 3: 3, 6: 6, 7: 7}[opt], size if s else 0)
             return seq(f"uint64_t a = {base} + {ext};", acc, mn="ldst_reg")
     return unimpl(w, pc)
+
+
+from .a64fp import lift_fp  # noqa: E402  (circular on purpose; needs the helpers above)

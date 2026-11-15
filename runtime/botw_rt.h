@@ -4,8 +4,11 @@
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
+#include <cmath>
+#include <limits>
+#include <type_traits>
+#include <stdexcept>
 #include <string>
-#include <cstddef>
 
 struct Ctx {
     uint64_t x[32] = {};
@@ -13,6 +16,8 @@ struct Ctx {
     bool n = false, z = false, c = false, v = false;
     uint64_t tpidr_el0 = 0, tpidrro_el0 = 0;
     uint64_t ex_addr = ~0ull, ex_val = 0;
+    alignas(16) uint8_t vr[32][16] = {};   // SIMD&FP registers V0..V31 (little-endian lanes)
+    uint32_t fpcr = 0, fpsr = 0;
 };
 typedef void (*rt_fn)(Ctx&);
 
@@ -28,8 +33,21 @@ uint64_t rt_cntfrq();
 [[noreturn]] void rt_fail(const char* fmt, ...);
 void rt_mem_init();                     // reserves guest memory once
 size_t rt_function_count();             // number of registered recompiled functions
-std::string rt_diagnostics();           // guest address map and last runtime stop
 #define RT_UNIMPL(c, pc, w) rt_unimpl((c), (pc), (w))
+
+// Thrown by svcExitProcess so a host app can tell a clean exit from a failure.
+struct RtExit : std::runtime_error { uint64_t code; explicit RtExit(uint64_t c) : std::runtime_error("process exited"), code(c) {} };
+
+// ---- diagnostics (read-only, safe to call from another thread while the guest runs) --------------
+enum { RT_PERM_R = 1, RT_PERM_W = 2, RT_PERM_X = 4 };
+void rt_region_add(const char* name, uint64_t start, uint64_t size, uint32_t perm);
+void rt_region_clear();
+void rt_hle_reset();                    // clears HLE state + stats (call before each run; stops leftover guest threads)
+void rt_prepare_main_thread(Ctx& c);    // call on the thread that runs the entry point: sets TLS regs, x0 = 0, x1 = main thread handle
+void rt_shutdown(unsigned ms);          // ask all guest threads to stop and wait up to ms for them
+std::string rt_diagnostics();           // plain-text report (compat)
+//                    // clears HLE state + stats (call before each run)
+std::string rt_diag_json();             // regions, svc statistics, last error, heap, function count
 
 template <class T> static inline T rt_ld(uint64_t a) { T v; memcpy(&v, g_mem + a, sizeof v); return v; }
 template <class T> static inline void rt_st(uint64_t a, T v) { memcpy(g_mem + a, &v, sizeof v); }
@@ -78,3 +96,5 @@ static inline uint32_t rt_sdiv32(uint32_t a, uint32_t b) {
     if (y == -1) return (uint32_t)(0 - (uint32_t)x);
     return (uint32_t)(x / y);
 }
+
+#include "rt_simd.h"

@@ -1,0 +1,27 @@
+# ARM Recomp Launcher: single APK (v0.5.0)
+
+One APK (`dev.armrecomp.launcher`) with a Kotlin launcher and one native library, `libarmrecomp_native.so`:
+
+- `runtime/` (repository root, single source of truth): the recompiled-game runtime, FP/SIMD helpers and the SVC/HLE layer.
+- `app/src/main/cpp/generated/`: the C++ your recompiler emitted for **your** dump. Built into the APK on your PC; never committed.
+- `interp.cpp`, `pfs0.cpp`: IR interpreter and native PFS0 (NSP directory) reader from v0.3. Secondary to the recompiled path.
+- `vk_probe.cpp`: Vulkan device/memory-heap probe (no rendering).
+- `detect.cpp`: plain-header file recognition used by the Game files screen.
+
+## Screens
+- **Game files:** a TOTKDroid-style screen: pick the folder with your own extracted game files, choose *Use them in place* (Android folder permission, no copy) or *Copy them* (into the app's storage), then *Set up game files* scans it. Files are recognised by their plain headers only (NSO executables with build id, NPDM title id, NSP/XCI containers, RomFS folders). It never decrypts anything; `.nca` files are listed by name and never opened.
+- **Main:** pick NSP / firmware / prod.keys / assets folder (access is only checked, keys are never read), inspect the NSP directory, run the engine self-test, run the recompiled game.
+- **Diagnostics & graphics test:** device and process RAM, GL ES / Vulkan info, a live Canvas surface test with FPS and worst frame time, the 4 GiB guest memory map, SVC call counts, last runtime error and guest debug output. Refreshes every second, also while the game runs.
+
+## Build and test on a device
+1. On your PC run the recompiler as usual, producing `out/src/*.cpp` and `out/image.bin`.
+2. `python tools/prepare_android.py out/ --target launcher`
+3. `cd launcher && gradle assembleDebug` (JDK 17, Android SDK 35, NDK 27.2.12479018, CMake 3.22.1). Without step 2 you get an APK with an empty function table; the app says so.
+4. `adb install -r app/build/outputs/apk/debug/app-debug.apk`
+5. `adb push out/image.bin /sdcard/Android/data/dev.armrecomp.launcher/files/image.bin`
+6. Open the app, then **Diagnostics & graphics test**, then **Run recompiled game**. Watch the SVC table and "Last error": the first unimplemented call or instruction ends the run with a precise message.
+
+`adb logcat -s armrecomp botw_rt botw_hle` shows the same messages.
+
+## Known limits
+Threads, events, mutex / condition-variable arbitration, the address arbiter and IPC to `sm:` exist, but no game-facing services (fs, hid, vi, nvdrv, audio, ...) and no graphics or audio output, so a real game stops at the first service it asks for. The Diagnostics screen shows exactly which one under "IPC / services". The lifter covers integer ops, scalar FP and a NEON subset; the recompiler prints what is still not lifted.
