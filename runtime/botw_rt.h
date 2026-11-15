@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <cstddef>
 
 struct Ctx {
     uint64_t x[32] = {};

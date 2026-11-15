@@ -34,3 +34,7 @@ gradle --no-daemon :app:assembleDebug
 ```
 
 The generated `image.bin` is kept separate from the APK and must be copied to the app's external-files directory. No game data is embedded in the APK.
+
+
+## v0.6.0 thread HLE prototype
+See `UPDATE-NOTES-v0.6.0.md` for the supported SVC subset and important semantic limitations. This is not a full Horizon kernel and does not guarantee game boot.
