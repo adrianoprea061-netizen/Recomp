@@ -6,7 +6,7 @@
 #include <exception>
 #include <string>
 #include <android/log.h>
-#include "botw_rt.h"
+#include "runtime/botw_rt.h"
 
 namespace {
 struct Job { std::string path; uint64_t base; std::string result; };
