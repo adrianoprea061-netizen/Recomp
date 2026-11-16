@@ -25,3 +25,16 @@ One APK (`dev.armrecomp.launcher`) with a Kotlin launcher and one native library
 
 ## Known limits
 Threads, events, mutex / condition-variable arbitration, the address arbiter and IPC to `sm:` exist, but no game-facing services (fs, hid, vi, nvdrv, audio, ...) and no graphics or audio output, so a real game stops at the first service it asks for. The Diagnostics screen shows exactly which one under "IPC / services". The lifter covers integer ops, scalar FP and a NEON subset; the recompiler prints what is still not lifted.
+
+
+## NSP readiness in v0.12.0
+The NSP inspector reports the PFS0 directory and classifies entries by filename. Standard NSPs containing NCA archives are not converted into `romfs.bin` by this app. Use the Game Files screen to import already-accessible RomFS and ExeFS assets. This app does not decrypt or unpack protected NCA content.
+
+
+## On-device NSO analysis (v0.14.0)
+The on-device workspace step now invokes the native analyzer on a staged `main` file with a valid `NSO0` header. It validates segment bounds, decompresses NSO LZ4 segments when flagged, reports segment sizes/build ID, and counts approximate AArch64 instruction families in the text segment. The report is saved as `NSO-ANALYSIS.txt` in the app-private workspace. This is static analysis only: it does not yet discover reliable functions, translate instructions into C++, compile native code at runtime, or launch BOTW. The opcode-family classification is heuristic and must not be treated as a support percentage.
+
+## On-device dump staging (v0.13.0)
+The main screen now includes **Build workspace on this device (decrypted dump)**. Select a folder through Android's Storage Access Framework. The app recursively scans it, stages relevant plain files into app-private storage, checks the `NSO0` header on `main`, and writes `BUILD-MANIFEST.txt` plus `build-status.txt`. It never opens NCA payloads or reads keys.
+
+This is the input-staging/validation phase only. Runtime NSO-to-C++ lifting and compiling generated code at runtime are not implemented in this version: the APK does not bundle a host-style LLVM/Clang toolchain, and the game-facing GPU/audio/Horizon services are incomplete. A successful staging report must not be interpreted as a built or playable game.

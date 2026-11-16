@@ -22,7 +22,7 @@ function(resolve_native_source out_var filename)
 endfunction()
 
 set(RECOMP_CORE_SOURCES)
-foreach(filename IN ITEMS interp.cpp pfs0.cpp hfs0.cpp romfs.cpp detect.cpp selftest.cpp)
+foreach(filename IN ITEMS interp.cpp pfs0.cpp hfs0.cpp romfs.cpp detect.cpp selftest.cpp nso_analyzer.cpp)
   resolve_native_source(source "${filename}")
   list(APPEND RECOMP_CORE_SOURCES "${source}")
 endforeach()

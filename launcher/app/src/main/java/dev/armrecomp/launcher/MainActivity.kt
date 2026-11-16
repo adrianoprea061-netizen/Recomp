@@ -38,11 +38,12 @@ class MainActivity : Activity() {
         button(panel, "Choose prod.keys file") { choose(keys) }
         button(panel, "Choose already-accessible game assets folder") { chooseFolder(assets) }
         button(panel, "Validate selected inputs") { validateInputs() }
-        button(panel, "Inspect NSP directory") { inspectNsp() }
+        button(panel, "Inspect NSP / conversion readiness") { inspectNsp() }
         button(panel, "Game files") { startActivity(Intent(this, GameFilesActivity::class.java)) }
         button(panel, "Diagnostics & graphics test") { startActivity(Intent(this, DiagnosticsActivity::class.java)) }
         button(panel, "Run engine self-test") { selfTest() }
         button(panel, "Run recompiled game (image.bin)") { runGame() }
+        button(panel, "Analyze and prepare decrypted dump on-device") { buildOnDevice() }
         button(panel, "Prepare recompilation job") { prepareJob() }
         button(panel, "Clear report") { report.text = "No report." }
         panel.addView(heading("Local report", 19f))
@@ -127,6 +128,26 @@ class MainActivity : Activity() {
                     contentResolver.openInputStream(uri)?.use { Pfs0Inspector.inspect(it) } ?: "Could not open NSP."
                 }
             } catch (e: Exception) { "Inspection failed: ${e.message ?: e.javaClass.simpleName}" }
+            val guidance = when {
+                result.contains("NCA archives:") && result.contains("not a ready-to-mount romfs.bin", ignoreCase = true) ->
+                    "\n\nNEXT STEP\nThis NSP is a container of NCA archives. Eden opening it does not make those payloads plain files for this app. To continue, import an already-accessible RomFS image/folder and ExeFS files using Game files."
+                result.contains("possible plain asset entries", ignoreCase = true) ->
+                    "\n\nNEXT STEP\nThe directory contains filenames that may represent plain assets. This screen only inspects the directory; it does not extract or validate those payloads. Use Game files to import separately prepared, accessible files."
+                else ->
+                    "\n\nNEXT STEP\nNo ready-to-mount RomFS/ExeFS set was confirmed. Use Game files to select an already-prepared RomFS image/folder and executable files."
+            }
+            runOnUiThread { report.text = result + guidance }
+        }
+    }
+
+
+    private fun buildOnDevice() {
+        val folder = selected[assets]
+        if (folder == null) { report.text = "Choose your decrypted dump folder first (Game files folder)."; return }
+        report.text = "Scanning decrypted dump and preparing an on-device build workspace…"
+        io.execute {
+            val result = try { DeviceBuildJob.prepare(this, folder) }
+                catch (e: Exception) { "Build preparation failed: ${e.message ?: e.javaClass.simpleName}" }
             runOnUiThread { report.text = result }
         }
     }

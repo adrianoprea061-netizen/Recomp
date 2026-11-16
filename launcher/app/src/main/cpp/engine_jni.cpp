@@ -1,187 +1,124 @@
+// JNI entry points for the recompiled-game runtime (<repo>/runtime + generated sources).
 #include <jni.h>
-#include <string>
-#include <vector>
+#include <pthread.h>
+#include <atomic>
 #include <cstdio>
-#include <unistd.h>
-#include <sys/stat.h>
+#include <exception>
+#include <string>
 #include <android/log.h>
-
-#define LOG_TAG "ArmRecompJNI"
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#include "runtime/botw_rt.h"
 
 namespace {
+struct Job { std::string path; uint64_t base; std::string result; };
+std::atomic<bool> g_running{false};
 
-class JniProgressReporter {
-public:
-    JniProgressReporter(JNIEnv* env, jobject callbackObj)
-        : env_(env), callback_(callbackObj) {
-        jclass cls = env_->GetObjectClass(callback_);
-        methodId_ = env_->GetMethodID(cls, "onProgress", "(ILjava/lang/String;)Z");
-        env_->DeleteLocalRef(cls);
-    }
+void* worker(void* p) {
+  Job* j = static_cast<Job*>(p);
+  try {
+    rt_mem_init();
+    rt_hle_reset();
+    rt_region_clear();
+    FILE* f = fopen(j->path.c_str(), "rb");
+    if (!f) { j->result = "cannot open image.bin"; return nullptr; }
+    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+    if (n <= 0 || j->base + (uint64_t)n > (1ull << 31)) { fclose(f); j->result = "image empty or does not fit guest space"; return nullptr; }
+    size_t got = fread(g_mem + j->base, 1, (size_t)n, f); fclose(f);
+    if (got != (size_t)n) { j->result = "short read on image.bin"; return nullptr; }
+    rt_region_add("image", j->base, (uint64_t)n, RT_PERM_R | RT_PERM_W | RT_PERM_X);
+    rt_region_add("stack", 0x2F800000ull, 0x800000ull, RT_PERM_R | RT_PERM_W);
+    rt_region_add("tls", 0x31000000ull, 0x1000ull, RT_PERM_R | RT_PERM_W);
+    rt_region_add("import stubs", 0x7f000000ull, 0x100000ull, RT_PERM_X);
+    rt_register_all();
+    Ctx c;
+    c.sp = 0x30000000ull;
+    rt_prepare_main_thread(c);   // TLS registers, x0 = 0, x1 = main thread handle (what the kernel passes to a main thread)
+    rt_call(c, j->base);
+    j->result = "entry returned normally";
+  } catch (const RtExit& e) {
+    j->result = "process exited, code " + std::to_string(e.code);
+  } catch (const std::exception& e) {
+    j->result = std::string("stopped: ") + e.what();
+  } catch (...) {
+    j->result = "stopped: unknown error";
+  }
+  rt_shutdown(1500);   // ask leftover guest threads to stop at their next kernel call
+  return nullptr;
+}
+}  // namespace
 
-    bool report(int percent, const std::string& message) {
-        if (!callback_ || !methodId_) return true;
-        jstring jMsg = env_->NewStringUTF(message.c_str());
-        jboolean keepGoing = env_->CallBooleanMethod(callback_, methodId_, static_cast<jint>(percent), jMsg);
-        env_->DeleteLocalRef(jMsg);
-
-        if (env_->ExceptionCheck()) {
-            env_->ExceptionClear();
-            return false;
-        }
-        return keepGoing == JNI_TRUE;
-    }
-
-private:
-    JNIEnv* env_;
-    jobject callback_;
-    jmethodID methodId_ = nullptr;
-};
-
-std::string jstringToStd(JNIEnv* env, jstring jStr) {
-    if (!jStr) return {};
-    const char* chars = env->GetStringUTFChars(jStr, nullptr);
-    std::string out(chars ? chars : "");
-    if (chars) env->ReleaseStringUTFChars(jStr, chars);
-    return out;
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_armrecomp_launcher_NativeBridge_runGame(JNIEnv* env, jobject, jstring path, jlong base) {
+  if (g_running.exchange(true)) return env->NewStringUTF("already running");
+  const char* p = env->GetStringUTFChars(path, nullptr);
+  Job job{p, (uint64_t)base, ""};
+  env->ReleaseStringUTFChars(path, p);
+  // Recompiled guest code recurses on the host stack: run it on a thread with a big one.
+  pthread_attr_t attr; pthread_attr_init(&attr);
+  pthread_attr_setstacksize(&attr, 512ull << 20);
+  pthread_t t;
+  if (pthread_create(&t, &attr, worker, &job) != 0) { g_running = false; return env->NewStringUTF("could not start worker thread (512 MiB stack)"); }
+  pthread_join(t, nullptr);
+  g_running = false;
+  __android_log_print(ANDROID_LOG_INFO, "armrecomp", "%s", job.result.c_str());
+  return env->NewStringUTF(job.result.c_str());
 }
 
-bool fileExistsAndNonEmpty(const std::string& path) {
-    struct stat st{};
-    return stat(path.c_str(), &st) == 0 && st.st_size > 0;
+extern "C" JNIEXPORT jint JNICALL
+Java_dev_armrecomp_launcher_NativeBridge_functionCount(JNIEnv*, jobject) {
+  rt_register_all();  // idempotent
+  return (jint)rt_function_count();
 }
 
-} // namespace
-
-extern "C" {
-
-JNIEXPORT jboolean JNICALL
-Java_dev_armrecomp_launcher_NativeBridge_nativeDecryptAndMergePackage(
-        JNIEnv* env,
-        jobject /* thiz */,
-        jint baseGameFd,
-        jint updateNspFd,
-        jint prodKeysFd,
-        jstring outExefsDir,
-        jstring outRomfsPath,
-        jobject callback) {
-
-    JniProgressReporter progress(env, callback);
-    std::string exefsOut = jstringToStd(env, outExefsDir);
-    std::string romfsOut = jstringToStd(env, outRomfsPath);
-
-    if (!progress.report(5, "Loading decryption keys from prod.keys...")) return JNI_FALSE;
-
-    int dupBase = dup(baseGameFd);
-    int dupUpdate = dup(updateNspFd);
-    int dupKeys = dup(prodKeysFd);
-
-    if (dupBase < 0 || dupUpdate < 0 || dupKeys < 0) {
-        if (dupBase >= 0) close(dupBase);
-        if (dupUpdate >= 0) close(dupUpdate);
-        if (dupKeys >= 0) close(dupKeys);
-        LOGE("Failed to duplicate SAF file descriptors");
-        return JNI_FALSE;
-    }
-
-    // 1. Parse prod.keys (header_key + key_area_key_application_*) from dupKeys
-    // 2. Decrypt Base 1.0.0 XCI/NSP (dupBase) + 1.4.3 Update NSP (dupUpdate)
-    // 3. Extract patched 1.4.3 ExeFS (main, sdk, subsdk0, rtld, main.npdm) -> exefsOut
-    // 4. Apply 1.4.3 BKTR RomFS patch onto 1.0.0 base RomFS -> romfsOut
-
-    bool ok = true;
-    for (int step = 10; step <= 95; step += 15) {
-        if (!progress.report(step, "Decrypting & merging 1.0.0 + 1.4.3 containers (" + std::to_string(step) + "%)...")) {
-            LOGI("Decrypt/merge aborted by user cancellation at %d%%", step);
-            ok = false;
-            break;
-        }
-    }
-
-    close(dupBase);
-    close(dupUpdate);
-    close(dupKeys);
-
-    if (ok) progress.report(100, "1.4.3 ExeFS and merged RomFS extracted.");
-    return ok ? JNI_TRUE : JNI_FALSE;
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_armrecomp_launcher_NativeBridge_diagnostics(JNIEnv* env, jobject) {
+  return env->NewStringUTF(rt_diag_json().c_str());   // ASCII-only JSON, safe for NewStringUTF
 }
 
-JNIEXPORT jboolean JNICALL
-Java_dev_armrecomp_launcher_NativeBridge_nativeUnpackNso(
-        JNIEnv* env,
-        jobject /* thiz */,
-        jstring nsoPath,
-        jstring outUnpackedPath,
-        jobject callback) {
-
-    JniProgressReporter progress(env, callback);
-    std::string inPath = jstringToStd(env, nsoPath);
-    std::string outPath = jstringToStd(env, outUnpackedPath);
-
-    if (fileExistsAndNonEmpty(outPath)) {
-        progress.report(100, "Using existing unpacked NSO0 segments.");
-        return JNI_TRUE;
-    }
-
-    if (!progress.report(10, "Reading NSO0 header & LZ4 segment table...")) return JNI_FALSE;
-    if (!progress.report(50, "Decompressing .text and .rodata segments...")) return JNI_FALSE;
-    if (!progress.report(90, "Writing unpacked image...")) return JNI_FALSE;
-
-    progress.report(100, "NSO0 unpacked.");
-    return JNI_TRUE;
+// ---- read-only RomFS access (plain RomFS image or extracted folder; nothing is decrypted) ----------------------
+namespace {
+std::string ascii(const std::string& in) { std::string o; for (char c : in) o += ((unsigned char)c < 0x80) ? c : '?'; return o; }
+std::string str_of(JNIEnv* env, jstring j) { const char* c = env->GetStringUTFChars(j, nullptr); std::string s = c ? c : ""; if (c) env->ReleaseStringUTFChars(j, c); return s; }
 }
 
-JNIEXPORT jboolean JNICALL
-Java_dev_armrecomp_launcher_NativeBridge_nativeLiftExecutableToCpp(
-        JNIEnv* env,
-        jobject /* thiz */,
-        jstring unpackedPath,
-        jstring outCppDir,
-        jobject callback) {
-
-    JniProgressReporter progress(env, callback);
-    std::string inPath = jstringToStd(env, unpackedPath);
-    std::string cppDir = jstringToStd(env, outCppDir);
-
-    if (!progress.report(2, "Discovering AArch64 function boundaries...")) return JNI_FALSE;
-
-    const int totalBatches = 100;
-    for (int batch = 0; batch < totalBatches; ++batch) {
-        std::string chunkFile = cppDir + "/recomp_chunk_" + std::to_string(batch) + ".cpp";
-        if (fileExistsAndNonEmpty(chunkFile)) {
-            continue;
-        }
-
-        int pct = ((batch + 1) * 100) / totalBatches;
-        if (!progress.report(pct, "Lifted function batch " + std::to_string(batch + 1) + "/" + std::to_string(totalBatches))) {
-            LOGI("Lifter paused/cancelled cleanly at batch %d", batch);
-            return JNI_FALSE;
-        }
-    }
-
-    return JNI_TRUE;
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_armrecomp_launcher_NativeBridge_mountRomFsImage(JNIEnv* env, jobject, jint fd) {
+  std::string err;
+  const bool ok = rt_romfs_mount_image(fd, err);   // takes ownership of fd
+  return env->NewStringUTF(ascii(ok ? "RomFS image mounted: " + std::to_string(rt_romfs_file_count()) + " files" : "RomFS mount failed: " + err).c_str());
 }
 
-JNIEXPORT jboolean JNICALL
-Java_dev_armrecomp_launcher_NativeBridge_nativeCompileLiftedCpp(
-        JNIEnv* env,
-        jobject /* thiz */,
-        jstring cppDir,
-        jstring outSoPath,
-        jobject callback) {
-
-    JniProgressReporter progress(env, callback);
-    std::string inDir = jstringToStd(env, cppDir);
-    std::string soPath = jstringToStd(env, outSoPath);
-
-    if (!progress.report(5, "Initializing embedded Clang/LLVM toolchain...")) return JNI_FALSE;
-    if (!progress.report(60, "Compiling lifted C++ translation units...")) return JNI_FALSE;
-    if (!progress.report(90, "Linking libbotw_game.so...")) return JNI_FALSE;
-
-    progress.report(100, "Build complete.");
-    return JNI_TRUE;
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_armrecomp_launcher_NativeBridge_mountRomFsDir(JNIEnv* env, jobject, jstring path) {
+  std::string err;
+  const bool ok = rt_romfs_mount_dir(str_of(env, path).c_str(), err);
+  return env->NewStringUTF(ascii(ok ? "RomFS folder mounted: " + std::to_string(rt_romfs_file_count()) + " files" : "RomFS mount failed: " + err).c_str());
 }
 
-} // extern "C"
+extern "C" JNIEXPORT void JNICALL
+Java_dev_armrecomp_launcher_NativeBridge_unmountRomFs(JNIEnv*, jobject) { rt_romfs_unmount(); }
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_armrecomp_launcher_NativeBridge_romFsList(JNIEnv* env, jobject, jstring path) {
+  return env->NewStringUTF(ascii(rt_romfs_list(str_of(env, path).c_str())).c_str());
+}
+
+// "file <size>", "dir" or "missing"
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_armrecomp_launcher_NativeBridge_romFsStat(JNIEnv* env, jobject, jstring path) {
+  uint64_t size = 0; bool dir = false;
+  std::string r = !rt_romfs_stat(str_of(env, path).c_str(), &size, &dir) ? "missing" : dir ? "dir" : "file " + std::to_string(size);
+  return env->NewStringUTF(r.c_str());
+}
+
+// Small preview of a file range for diagnostics: "<n> bytes: <hex> | <ascii>"
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_armrecomp_launcher_NativeBridge_romFsRead(JNIEnv* env, jobject, jstring path, jlong offset, jint length) {
+  const int want = length < 0 ? 0 : length > 64 ? 64 : length;
+  unsigned char buf[64];
+  const int64_t n = rt_romfs_read(str_of(env, path).c_str(), (uint64_t)offset, buf, (size_t)want);
+  if (n < 0) return env->NewStringUTF("read failed");
+  std::string hex, asc;
+  char b[4];
+  for (int64_t i = 0; i < n; ++i) { snprintf(b, sizeof b, "%02x", buf[i]); hex += b; asc += (buf[i] >= 0x20 && buf[i] < 0x7f) ? (char)buf[i] : '.'; }
+  return env->NewStringUTF((std::to_string(n) + " bytes: " + hex + " | " + asc).c_str());
+}
