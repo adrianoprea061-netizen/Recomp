@@ -5,6 +5,7 @@ plugins {
 
 android {
     namespace = "dev.armrecomp.launcher"
+    ndkVersion = "27.0.12077973"
     compileSdk = 35
     defaultConfig {
         applicationId = "dev.armrecomp.launcher"
