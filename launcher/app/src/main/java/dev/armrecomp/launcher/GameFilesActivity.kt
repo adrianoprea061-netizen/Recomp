@@ -7,6 +7,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.os.StatFs
 import android.os.SystemClock
 import android.provider.DocumentsContract
@@ -243,7 +244,10 @@ class GameFilesActivity : Activity() {
                 result = GameScan.scan(this, uri, { cancel }) { postStatus(it) }
                 msg = if (result.cancelled) "Cancelled." else "Scan finished."
                 if (copyMode && !cancel) msg = copyFiles(result)
-                if (!result.cancelled && !cancel) { rememberRomFs(result, copyMode); msg += "\n" + RomFsHelper.mountFromPrefs(this) }
+                if (!result.cancelled && !cancel) {
+                    val romfsValidation = rememberRomFs(result, copyMode)
+                    msg += "\n" + romfsValidation + "\n" + RomFsHelper.mountFromPrefs(this)
+                }
             } catch (e: Exception) { msg = "Failed: ${e.message ?: e.javaClass.simpleName}" }
             val r = result
             runOnUiThread {
@@ -258,25 +262,62 @@ class GameFilesActivity : Activity() {
         }
     }
 
-    /** Remembers where the RomFS is so the runtime (and the Run button) can mount it later. */
-    private fun rememberRomFs(r: GameScan.Result, copied: Boolean) {
-        val ed = prefs.edit().remove("romfs_file").remove("romfs_uri").remove("romfs_dir")
+    /** Remembers RomFS, validates image metadata, and saves the values MainActivity uses for launch checks. */
+    private fun rememberRomFs(r: GameScan.Result, copied: Boolean): String {
+        val build = r.buildId()
+        val hasNso = r.of("nso").isNotEmpty()
+        val ed = prefs.edit()
+            .remove("romfs_file")
+            .remove("romfs_uri")
+            .remove("romfs_dir")
+            .putString("base_build_id", build)
         val image = r.of("romfs").firstOrNull()
-        val base = File(getExternalFilesDir(null), "game")
+        val base = File(getExternalFilesDir(null) ?: filesDir, "game")
+        var romfsValidated = false
+        var validationReport = "RomFS inspection: no plain RomFS image found."
+
         if (image != null) {
-            if (copied && File(base, image.rel).isFile) ed.putString("romfs_file", File(base, image.rel).absolutePath)
-            else r.files.firstOrNull { it.rel == image.rel }?.let { ed.putString("romfs_uri", it.uri.toString()) }
+            val staged = File(base, image.rel)
+            val fileEntry = r.files.firstOrNull { it.rel == image.rel }
+            val fd = if (copied && staged.isFile) {
+                ed.putString("romfs_file", staged.absolutePath)
+                ParcelFileDescriptor.open(staged, ParcelFileDescriptor.MODE_READ_ONLY).detachFd()
+            } else {
+                if (fileEntry != null) ed.putString("romfs_uri", fileEntry.uri.toString())
+                fileEntry?.let { contentResolver.openFileDescriptor(it.uri, "r")?.detachFd() }
+            }
+            if (fd != null) {
+                validationReport = try {
+                    NativeBridge.inspectRomFs(fd)
+                } catch (e: Exception) {
+                    "RomFS inspection failed: ${e.message ?: e.javaClass.simpleName}"
+                }
+                romfsValidated = validationReport.startsWith("RomFS valid:")
+            } else {
+                validationReport = "RomFS inspection failed: could not open the selected image."
+            }
         } else if (copied) {
             val dir = r.files.map { it.rel }.firstOrNull { ("/" + it.lowercase()).contains("/romfs/") }
                 ?.let { rel -> val i = rel.lowercase().indexOf("romfs/"); rel.substring(0, i + 5) }
-            if (dir != null && File(base, dir).isDirectory) ed.putString("romfs_dir", File(base, dir).absolutePath)
+            val stagedDir = dir?.let { File(base, it) }
+            if (stagedDir != null && stagedDir.isDirectory) {
+                ed.putString("romfs_dir", stagedDir.absolutePath)
+                romfsValidated = true
+                validationReport = "Extracted RomFS directory staged: ${stagedDir.absolutePath}"
+            } else if (dir != null) {
+                validationReport = "Extracted RomFS folder detected, but it is not staged for native access. Use Copy mode."
+            }
         }
-        ed.apply()
+
+        ed.putString("romfs_validation", validationReport)
+            .putBoolean("route2_validated", hasNso && romfsValidated)
+            .apply()
+        return validationReport
     }
 
     /** Copies every scanned file into <app files>/game, keeping the relative layout. Resumes: same-size files are skipped. */
     private fun copyFiles(result: GameScan.Result): String {
-        val base = File(getExternalFilesDir(null), "game")
+        val base = File(getExternalFilesDir(null) ?: filesDir, "game")
         base.mkdirs()
         val need = result.totalBytes
         val free = StatFs(base.path).availableBytes
