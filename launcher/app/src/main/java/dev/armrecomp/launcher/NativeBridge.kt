@@ -5,6 +5,10 @@ object NativeBridge {
     external fun engineStatus(): String
     /** Takes ownership of [fd] (pass ParcelFileDescriptor.detachFd()); native code closes it. */
     external fun listPfs0(fd: Int): String
+    /** Inspect XCI HEAD/HFS0 partition metadata. Takes ownership of [fd]; does not decrypt payloads. */
+    external fun inspectXci(fd: Int): String
+    /** Validate and list sample paths from a plain RomFS image. Takes ownership of [fd]. */
+    external fun inspectRomFs(fd: Int): String
     external fun runSelfTests(): String
     /** Loads the user's image.bin at [base] and runs the recompiled entry point. Returns a status message. */
     external fun runGame(imagePath: String, base: Long): String
