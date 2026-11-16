@@ -8,8 +8,8 @@ if(NOT EXISTS "${RT}/botw_rt.h")
   message(FATAL_ERROR "runtime/ not found at ${RT}. Keep this project inside the repository as launcher/.")
 endif()
 
-# Engine core (IR interpreter, PFS0 reader, self-tests). No JNI dependency, so it also builds on a host.
-add_library(recomp_core STATIC interp.cpp pfs0.cpp detect.cpp selftest.cpp)
+# Engine core (IR interpreter, PFS0/HFS0/RomFS readers, self-tests). No JNI dependency, so it also builds on a host.
+add_library(recomp_core STATIC interp.cpp pfs0.cpp hfs0.cpp romfs.cpp detect.cpp selftest.cpp)
 target_compile_options(recomp_core PRIVATE -Wall -Wextra)
 
 # Recompiled-game runtime + generated sources (tools/prepare_android.py --target launcher).
