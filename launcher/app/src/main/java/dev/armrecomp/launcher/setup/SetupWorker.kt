@@ -170,7 +170,7 @@ class SetupWorker(
                 prodKeysUri = cp.uris["prodKeysUri"]!!,
                 outExefsDir = exefsDir.absolutePath,
                 outRomfsPath = File(romfsDir, "romfs.bin").absolutePath
-            ) { pct, msg ->
+            ) { pct: Int, msg: String ->
                 if (isStopped) return@decryptAndMergePackage false
                 updateProgressSync(cp, SetupStep.EXTRACT_DECRYPT, pct, msg)
                 true
