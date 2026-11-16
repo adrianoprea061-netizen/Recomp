@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="tv_exefs_folder" type="id" />
+    <item name="tv_romfs_dump" type="id" />
+    <item name="tv_base_100" type="id" />
+    <item name="tv_update_143" type="id" />
+    <item name="tv_prod_keys" type="id" />
+</resources>
