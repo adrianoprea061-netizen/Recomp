@@ -66,3 +66,8 @@ if(ANDROID)
     message(STATUS "libvulkan not found: the Vulkan probe will report that it is unavailable")
   endif()
 endif()
+target_include_directories(armrecomp_native PRIVATE
+  "${REPO_ROOT}"
+  "${CMAKE_CURRENT_SOURCE_DIR}"
+  "${CMAKE_CURRENT_SOURCE_DIR}/generated"
+)
