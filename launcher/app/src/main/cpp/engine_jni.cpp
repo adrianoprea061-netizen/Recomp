@@ -73,3 +73,52 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_dev_armrecomp_launcher_NativeBridge_diagnostics(JNIEnv* env, jobject) {
   return env->NewStringUTF(rt_diag_json().c_str());   // ASCII-only JSON, safe for NewStringUTF
 }
+
+// ---- read-only RomFS access (plain RomFS image or extracted folder; nothing is decrypted) ----------------------
+namespace {
+std::string ascii(const std::string& in) { std::string o; for (char c : in) o += ((unsigned char)c < 0x80) ? c : '?'; return o; }
+std::string str_of(JNIEnv* env, jstring j) { const char* c = env->GetStringUTFChars(j, nullptr); std::string s = c ? c : ""; if (c) env->ReleaseStringUTFChars(j, c); return s; }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_armrecomp_launcher_NativeBridge_mountRomFsImage(JNIEnv* env, jobject, jint fd) {
+  std::string err;
+  const bool ok = rt_romfs_mount_image(fd, err);   // takes ownership of fd
+  return env->NewStringUTF(ascii(ok ? "RomFS image mounted: " + std::to_string(rt_romfs_file_count()) + " files" : "RomFS mount failed: " + err).c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_armrecomp_launcher_NativeBridge_mountRomFsDir(JNIEnv* env, jobject, jstring path) {
+  std::string err;
+  const bool ok = rt_romfs_mount_dir(str_of(env, path).c_str(), err);
+  return env->NewStringUTF(ascii(ok ? "RomFS folder mounted: " + std::to_string(rt_romfs_file_count()) + " files" : "RomFS mount failed: " + err).c_str());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_armrecomp_launcher_NativeBridge_unmountRomFs(JNIEnv*, jobject) { rt_romfs_unmount(); }
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_armrecomp_launcher_NativeBridge_romFsList(JNIEnv* env, jobject, jstring path) {
+  return env->NewStringUTF(ascii(rt_romfs_list(str_of(env, path).c_str())).c_str());
+}
+
+// "file <size>", "dir" or "missing"
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_armrecomp_launcher_NativeBridge_romFsStat(JNIEnv* env, jobject, jstring path) {
+  uint64_t size = 0; bool dir = false;
+  std::string r = !rt_romfs_stat(str_of(env, path).c_str(), &size, &dir) ? "missing" : dir ? "dir" : "file " + std::to_string(size);
+  return env->NewStringUTF(r.c_str());
+}
+
+// Small preview of a file range for diagnostics: "<n> bytes: <hex> | <ascii>"
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_armrecomp_launcher_NativeBridge_romFsRead(JNIEnv* env, jobject, jstring path, jlong offset, jint length) {
+  const int want = length < 0 ? 0 : length > 64 ? 64 : length;
+  unsigned char buf[64];
+  const int64_t n = rt_romfs_read(str_of(env, path).c_str(), (uint64_t)offset, buf, (size_t)want);
+  if (n < 0) return env->NewStringUTF("read failed");
+  std::string hex, asc;
+  char b[4];
+  for (int64_t i = 0; i < n; ++i) { snprintf(b, sizeof b, "%02x", buf[i]); hex += b; asc += (buf[i] >= 0x20 && buf[i] < 0x7f) ? (char)buf[i] : '.'; }
+  return env->NewStringUTF((std::to_string(n) + " bytes: " + hex + " | " + asc).c_str());
+}

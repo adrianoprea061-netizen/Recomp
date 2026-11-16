@@ -166,6 +166,14 @@ class DiagnosticsActivity : Activity() {
             else { rs.appendLine("SVC calls:"); for (i in 0 until svc.length()) { val s = svc.getJSONObject(i); rs.appendLine(String.format(Locale.US, "  0x%02x %-26s x%d", s.getInt("num"), s.getString("name"), s.getLong("count"))) } }
             val th = j.optJSONObject("threads")
             if (th != null) rs.appendLine("Guest threads: created ${th.getLong("created")}, started ${th.getLong("started")}, alive ${th.getLong("alive")}   handles open: ${j.optLong("handles")}")
+            val rf = j.optJSONObject("romfs")
+            if (rf != null) {
+                if (rf.optBoolean("mounted")) {
+                    rs.appendLine("RomFS: ${rf.optString("kind")}, ${rf.optLong("files")} files, ${rf.optLong("reads")} reads (${rf.optLong("bytes")} bytes), ${rf.optLong("misses_total")} lookups missed")
+                    val miss = rf.optJSONArray("misses")
+                    if (miss != null && miss.length() > 0) { rs.appendLine("  recent misses (paths the game asked for that are not in the RomFS):"); for (i in 0 until miss.length()) rs.appendLine("    " + miss.getString(i)) }
+                } else rs.appendLine("RomFS: not mounted")
+            }
             val ipc = j.optJSONArray("ipc")
             if (ipc != null && ipc.length() > 0) { rs.appendLine("IPC / services (what the game asked for):"); for (i in 0 until ipc.length()) rs.appendLine("  " + ipc.getString(i)) }
             val err = j.getString("last_error"); if (err.isNotEmpty()) rs.appendLine("Last error: $err")

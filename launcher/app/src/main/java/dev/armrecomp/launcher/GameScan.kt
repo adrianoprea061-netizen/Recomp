@@ -40,12 +40,14 @@ object GameScan {
             of("nsp-bad").forEach { sb.appendLine("\n${it.rel.substringAfterLast('/')}: ${it.detail}") }
             val xci = of("xci"); if (xci.isNotEmpty()) sb.appendLine("\nXCI images: ${xci.size} (listed only)")
             val nca = of("nca"); if (nca.isNotEmpty()) sb.appendLine("\nEncrypted NCA files: ${nca.size} (listed only, never opened or decrypted)")
+            of("romfs").forEach { sb.appendLine("\nRomFS image: ${it.rel}  (${it.detail})") }
             val rom = files.filter { val p = "/" + it.rel.lowercase(); p.contains("/romfs/") }
             if (rom.isNotEmpty()) sb.appendLine("\nRomFS folder: ${rom.size} files, ${gb(rom.sumOf { it.size })}")
             of("image").firstOrNull()?.let { sb.appendLine("\nrecompiler image: ${it.rel}  (${it.detail})") }
             sb.appendLine()
             sb.append(when {
-                nso.isNotEmpty() -> "Plain executables found: ready."
+                nso.isNotEmpty() && (of("romfs").isNotEmpty() || rom.isNotEmpty()) -> "Plain executables and RomFS found: ready."
+                nso.isNotEmpty() -> "Plain executables found. No RomFS image or romfs folder seen yet."
                 nsp.isNotEmpty() || nca.isNotEmpty() || xci.isNotEmpty() ->
                     "Only containers / encrypted content found. This app does not decrypt them: extract ExeFS and RomFS with your own tools and choose that folder."
                 files.isEmpty() -> "The folder is empty or could not be read."
@@ -60,6 +62,7 @@ object GameScan {
         val n = rel.substringAfterLast('/').lowercase()
         val dir = rel.lowercase().substringBeforeLast('/', "")
         return n.endsWith(".nsp") || n.endsWith(".xci") || n.endsWith(".nso") || n.endsWith(".npdm") || n == "image.bin" ||
+            n == "romfs.bin" || n == "romfs" || n.endsWith(".romfs") ||
             n in exefsNames || Regex("subsdk\\d").matches(n) || (dir.contains("exefs") && !n.contains('.'))
     }
 

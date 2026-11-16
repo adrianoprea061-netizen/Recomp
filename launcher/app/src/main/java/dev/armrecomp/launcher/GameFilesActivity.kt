@@ -243,6 +243,7 @@ class GameFilesActivity : Activity() {
                 result = GameScan.scan(this, uri, { cancel }) { postStatus(it) }
                 msg = if (result.cancelled) "Cancelled." else "Scan finished."
                 if (copyMode && !cancel) msg = copyFiles(result)
+                if (!result.cancelled && !cancel) { rememberRomFs(result, copyMode); msg += "\n" + RomFsHelper.mountFromPrefs(this) }
             } catch (e: Exception) { msg = "Failed: ${e.message ?: e.javaClass.simpleName}" }
             val r = result
             runOnUiThread {
@@ -255,6 +256,22 @@ class GameFilesActivity : Activity() {
                 refreshAll()
             }
         }
+    }
+
+    /** Remembers where the RomFS is so the runtime (and the Run button) can mount it later. */
+    private fun rememberRomFs(r: GameScan.Result, copied: Boolean) {
+        val ed = prefs.edit().remove("romfs_file").remove("romfs_uri").remove("romfs_dir")
+        val image = r.of("romfs").firstOrNull()
+        val base = File(getExternalFilesDir(null), "game")
+        if (image != null) {
+            if (copied && File(base, image.rel).isFile) ed.putString("romfs_file", File(base, image.rel).absolutePath)
+            else r.files.firstOrNull { it.rel == image.rel }?.let { ed.putString("romfs_uri", it.uri.toString()) }
+        } else if (copied) {
+            val dir = r.files.map { it.rel }.firstOrNull { ("/" + it.lowercase()).contains("/romfs/") }
+                ?.let { rel -> val i = rel.lowercase().indexOf("romfs/"); rel.substring(0, i + 5) }
+            if (dir != null && File(base, dir).isDirectory) ed.putString("romfs_dir", File(base, dir).absolutePath)
+        }
+        ed.apply()
     }
 
     /** Copies every scanned file into <app files>/game, keeping the relative layout. Resumes: same-size files are skipped. */

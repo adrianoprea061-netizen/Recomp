@@ -1,12 +1,13 @@
 // Kernel HLE tests: native C++ functions stand in for guest code and use the RAW SVC ABI through rt_svc().
 // Build: g++ -std=c++17 -pthread -I../runtime kernel_test.cpp ../runtime/rt.cpp -o kernel_test
 #include "botw_rt.h"
+#include "romfs_fixture.h"
 #include <atomic>
 #include <chrono>
 #include <thread>
 
 static int fails = 0;
-static void check(const char* name, bool ok) { printf("%s %s\n", ok ? "PASS" : "FAIL", name); if (!ok) ++fails; }
+static void check(const char* name, bool ok) { printf("%s %s\n", ok ? "PASS" : "FAIL", name); fflush(stdout); if (!ok) ++fails; }
 
 static uint32_t svc(Ctx& c, unsigned n, std::initializer_list<uint64_t> args = {}) {
     int i = 0; for (uint64_t a : args) c.x[i++] = a;
@@ -173,9 +174,9 @@ int main() {
         ipc_clear();
         st(TLS, 4); st(TLS + 4, 6);
         st(TLS + 16, 0x49434653); st(TLS + 24, 1);
-        memcpy(g_mem + TLS + 32, "fsp-srv", 8);
+        memcpy(g_mem + TLS + 32, "hid", 4);
         check("sm: GetService of an unimplemented service reports ServiceNotRegistered", svc(c, 0x21, {sess}) == 0 && ipc_result() == 0x415);
-        check("diagnostics name the missing service", rt_diag_json().find("fsp-srv") != std::string::npos);
+        check("diagnostics name the missing service", rt_diag_json().find("GetService('hid')") != std::string::npos);
         // control: QueryPointerBufferSize
         ipc_clear();
         st(TLS, 5); st(TLS + 4, 4);
@@ -199,6 +200,57 @@ int main() {
         bool got = false; uint64_t code = 0;
         try { svc(c, 0x18, {0, 0x7F00, 1, (uint64_t)-1}); } catch (const RtExit& e) { got = true; code = e.code; }
         check("main wait is aborted by a child's ExitProcess(7)", got && code == 7);
+    }
+    // H. fsp-srv + RomFS storage: the guest asks the service for its RomFS and reads it by offset
+    {
+        rt_hle_reset(); Ctx c; rt_prepare_main_thread(c);
+        std::vector<RomFile> files = {{"Pack/a.pack", pattern(3000, 11)}, {"b.bin", pattern(100, 12)}};
+        RomPlan plan = build_romfs(files);
+        std::string path, err;
+        int fd = plan_to_fd(plan, path); unlink(path.c_str());
+        check("mount RomFS image for the service test", rt_romfs_mount_image(fd, err));
+        memcpy(g_mem + 0x9000, "sm:\0\0\0\0\0\0\0\0\0", 12);
+        svc(c, 0x1F, {0, 0x9000});
+        const uint32_t sm = (uint32_t)c.x[1];
+        auto request = [&](uint32_t session, uint32_t cmd, const std::vector<uint32_t>& payload) {
+            ipc_clear();
+            st(TLS, 4); st(TLS + 4, 4 + (uint32_t)payload.size());
+            st(TLS + 16, 0x49434653); st(TLS + 24, cmd);
+            for (size_t i = 0; i < payload.size(); ++i) st(TLS + 32 + 4 * i, payload[i]);
+            return svc(c, 0x21, {session});
+        };
+        // sm: GetService("fsp-srv") -> moved session handle
+        ipc_clear();
+        st(TLS, 4); st(TLS + 4, 6); st(TLS + 16, 0x49434653); st(TLS + 24, 1); memcpy(g_mem + TLS + 32, "fsp-srv", 8);
+        check("sm: GetService('fsp-srv') succeeds with a moved handle", svc(c, 0x21, {sm}) == 0 && (ld(TLS + 4) >> 31) == 1 && ld(TLS + 12) != 0 && ld(TLS + 16 + 16 + 0) != 0x415);
+        const uint32_t fsp = ld(TLS + 12);
+        check("fsp-srv SetCurrentProcess", request(fsp, 1, {0, 0}) == 0 && ipc_result() == 0);
+        check("fsp-srv OpenDataStorageByCurrentProcess returns a storage handle", request(fsp, 200, {}) == 0 && ipc_result() == 0 && (ld(TLS + 4) >> 31) == 1 && ld(TLS + 12) != 0);
+        const uint32_t sto = ld(TLS + 12);
+        // IStorage::GetSize
+        check("IStorage GetSize", request(sto, 4, {}) == 0 && ld(TLS + 16 + 8) == 0 && ld(TLS + 32) == (uint32_t)plan.total && ld(TLS + 36) == 0);
+        // IStorage::Read(offset, length) with a B descriptor (receive buffer) at 0xA000
+        auto read_req = [&](uint64_t offset, uint64_t length, uint64_t buf, uint64_t bufsize) {
+            ipc_clear();
+            st(TLS, 4 | (1u << 24)); st(TLS + 4, 8);
+            st(TLS + 8, (uint32_t)bufsize); st(TLS + 12, (uint32_t)buf); st(TLS + 16, 0);      // B descriptor: size, address, packed
+            st(TLS + 32, 0x49434653); st(TLS + 40, 0);                                          // SFCI, cmd 0 = Read
+            memcpy(g_mem + TLS + 48, &offset, 8); memcpy(g_mem + TLS + 56, &length, 8);
+            return svc(c, 0x21, {sto});
+        };
+        memset(g_mem + 0xA000, 0, 0x100);
+        check("IStorage Read of the RomFS header", read_req(0, 0x50, 0xA000, 0x100) == 0 && ipc_result() == 0 && memcmp(g_mem + 0xA000, plan.head.data(), 0x50) == 0);
+        check("header the guest reads says 0x50", rt_ld<uint64_t>(0xA000) == 0x50);
+        const uint64_t file_off = plan.data_start;     // first file's data (alignment 16 from data_start)
+        memset(g_mem + 0xA000, 0, 0x100);
+        check("IStorage Read of file data by image offset", read_req(file_off, 64, 0xA000, 64) == 0 && ipc_result() == 0 && memcmp(g_mem + 0xA000, files[0].data.data(), 64) == 0);
+        check("IStorage Read out of range", read_req(plan.total - 4, 64, 0xA000, 64) == 0 && ipc_result() == 0x177A02);
+        check("IStorage Read into a too-small buffer", read_req(0, 64, 0xA000, 8) == 0 && ipc_result() == 0xCA01);
+        check("IStorage Write is refused (read-only)", request(sto, 1, {0, 0, 0, 0}) == 0 && ipc_result() == 0x3FFFF);
+        check("unknown fsp-srv command is logged with its number", request(fsp, 51, {}) == 0 && ipc_result() == 0x3FFFF && rt_diag_json().find("fsp-srv: command 51 not implemented") != std::string::npos);
+        check("diagnostics include RomFS read counters", rt_diag_json().find("\"romfs\":{\"mounted\":true,\"kind\":\"image\"") != std::string::npos);
+        rt_romfs_unmount();
+        check("without a mount the storage request reports path-not-found", request(fsp, 200, {}) == 0 && ipc_result() == 0x202);
     }
     rt_hle_reset();
     printf(fails ? "\n%d FAILURES\n" : "\nall kernel tests passed\n", fails);

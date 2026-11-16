@@ -16,4 +16,14 @@ object NativeBridge {
     external fun vulkanProbe(): String
     /** Classifies a file by its plain header. Takes ownership of [fd]. Returns "kind<TAB>detail". Never decrypts. */
     external fun probeFile(fd: Int, name: String): String
+    /** Read-only RomFS by path. Mount a plain RomFS image (fd ownership passes to native) or an extracted folder. Nothing is decrypted. */
+    external fun mountRomFsImage(fd: Int): String
+    external fun mountRomFsDir(path: String): String
+    external fun unmountRomFs()
+    /** One name per line, directories end in '/'. Empty if the directory does not exist or nothing is mounted. */
+    external fun romFsList(path: String): String
+    /** "file <size>", "dir" or "missing". */
+    external fun romFsStat(path: String): String
+    /** Short hex/ascii preview of a file range (diagnostics). */
+    external fun romFsRead(path: String, offset: Long, length: Int): String
 }

@@ -23,10 +23,11 @@ object GameRunner {
         if (running) { onDone("Already running."); return }
         running = true
         io.execute {
+            val romfs = RomFsHelper.mountFromPrefs(ctx)   // file I/O: keep it off the UI thread
             val msg = try { NativeBridge.runGame(image.absolutePath, 0x08000000L) } catch (e: Throwable) { "failed: ${e.message}" }
             lastResult = msg
             running = false
-            onDone("$n functions linked. $msg")
+            onDone("$n functions linked. $msg\n$romfs")
         }
     }
 }

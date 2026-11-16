@@ -97,4 +97,16 @@ static inline uint32_t rt_sdiv32(uint32_t a, uint32_t b) {
     return (uint32_t)(x / y);
 }
 
+// ---- read-only RomFS access by path (plain RomFS image or extracted folder; nothing is decrypted) ----------
+bool rt_romfs_mount_image(int fd, std::string& err);   // takes ownership of fd (also on failure)
+bool rt_romfs_mount_dir(const char* path, std::string& err);
+void rt_romfs_unmount();
+bool rt_romfs_mounted();
+bool rt_romfs_stat(const char* path, uint64_t* size, bool* is_dir);                 // "a/b/c" or "/a/b/c"; no ".."
+int64_t rt_romfs_read(const char* path, uint64_t off, void* dst, size_t len);       // bytes copied, 0 at EOF, -1 on error
+int64_t rt_romfs_read_guest(const char* path, uint64_t off, uint64_t guest_dst, uint64_t len);   // writes into g_mem
+std::string rt_romfs_list(const char* dir);                                          // one name per line, directories end in '/'
+uint64_t rt_romfs_file_count();
+std::string rt_romfs_diag_json();
+
 #include "rt_simd.h"

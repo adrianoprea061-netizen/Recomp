@@ -56,4 +56,4 @@ void rt_mem_init() {
     g_mem = (uint8_t*)p;
 }
 
-#include "rt_kernel.inc"   // Horizon kernel HLE (kept in one translation unit with rt.cpp)
+#include "rt_kernel.inc"   // (includes rt_romfs.inc)   // Horizon kernel HLE (kept in one translation unit with rt.cpp)

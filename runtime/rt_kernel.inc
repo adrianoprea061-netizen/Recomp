@@ -30,11 +30,14 @@
 
 namespace {
 
-// ---- result codes (module | description << 9) ---------------------------------------------------
-constexpr uint32_t R_OK = 0, R_NOT_FOUND = 0xE01, R_INVALID_SIZE = 0xCA01, R_INVALID_ADDR = 0xCC01, R_OUT_OF_RESOURCE = 0xCE01,
+// ---- result codes (module | description << 9)
+// NB: not "R_OK": <unistd.h> defines that as a macro (access() mode = 4) and silently rewrote every success code. ---------------------------------------------------
+constexpr uint32_t KRES_OK = 0, R_NOT_FOUND = 0xE01, R_INVALID_SIZE = 0xCA01, R_INVALID_ADDR = 0xCC01, R_OUT_OF_RESOURCE = 0xCE01,
                    R_INVALID_PRIORITY = 0xE001, R_INVALID_PROCESSOR = 0xE201, R_INVALID_HANDLE = 0xE401, R_TIMED_OUT = 0xEA01,
                    R_CANCELLED = 0xEC01, R_INVALID_ENUM = 0xF001, R_INVALID_STATE = 0xFA01,
                    R_SM_NOT_REGISTERED = 0x415,   // sm: "service not registered"
+                   R_FS_NOT_FOUND = 0x202,        // fs 2002-0001 (path not found)
+                   R_FS_OUT_OF_RANGE = 0x177A02,  // fs 2002-3005 (out of range)
                    R_HLE_UNIMPL = 0x3FFFF;        // NOT a real Horizon code: "this HLE command is not implemented"
 constexpr uint32_t MUTEX_HAS_LISTENERS = 0x40000000u;
 constexpr uint32_t PSEUDO_CUR_THREAD = 0xFFFF8000u, PSEUDO_CUR_PROCESS = 0xFFFF8001u;
@@ -249,6 +252,8 @@ uint32_t clamp_core(int64_t core, bool& ok) { ok = core == -2 || (core >= 0 && c
 
 }  // namespace
 
+#include "rt_romfs.inc"
+
 // ================================================================================================
 // public: diagnostics / lifecycle
 // ================================================================================================
@@ -328,7 +333,7 @@ std::string rt_diag_json() {
         std::lock_guard<std::mutex> l(g_ipc_mu);
         for (size_t i = 0; i < g_ipc_log.size(); ++i) { if (i) o += ','; json_str(o, g_ipc_log[i]); }
     }
-    o += "]}";
+    o += "],\"romfs\":" + rt_romfs::diag_json() + "}";
     return o;
 }
 
@@ -363,6 +368,8 @@ struct IpcRequest {
     uint32_t copy = 0, move = 0;
     uint64_t raw = 0;        // guest address of the raw data section
     uint32_t raw_words = 0;
+    uint32_t nx = 0, na = 0, nb = 0, nw = 0;
+    uint64_t b_desc = 0;     // guest address of the first "B" (receive buffer) descriptor
 };
 
 bool parse_request(uint64_t tls, IpcRequest& r) {
@@ -376,7 +383,11 @@ bool parse_request(uint64_t tls, IpcRequest& r) {
         r.pid = sp & 1; r.copy = (sp >> 1) & 0xF; r.move = (sp >> 5) & 0xF;
         off = 12 + (r.pid ? 8 : 0) + 4 * (r.copy + r.move);
     }
-    off += 8 * nx + 12 * (na + nb + nw);
+    r.nx = nx; r.na = na; r.nb = nb; r.nw = nw;
+    off += 8 * nx;
+    off += 12 * na;
+    r.b_desc = tls + off;                    // B descriptors follow the A descriptors
+    off += 12 * (nb + nw);
     off = (off + 15) & ~15u;                 // raw data is 16-byte aligned within the command buffer
     if (off + 16 > 0x100) return false;
     r.raw = tls + off;
@@ -415,56 +426,107 @@ uint32_t ipc_dispatch(const std::shared_ptr<Session>& se, uint64_t tls) {
     IpcRequest rq;
     if (!parse_request(tls, rq)) { ipc_log(se->service + ": malformed request header"); return R_INVALID_ADDR; }
     char hdr[96];
-    if (rq.type == 2) { return R_OK; }   // Close
+    if (rq.type == 2) { return KRES_OK; }   // Close
     const bool control = rq.type == 5 || rq.type == 7;
     const bool request = rq.type == 4 || rq.type == 6;
     if (!control && !request) {
         snprintf(hdr, sizeof hdr, " unsupported message type %u (legacy CMIF?)", rq.type);
         ipc_log(se->service + ":" + hdr);
         write_response(tls, R_HLE_UNIMPL, {}, {});
-        return R_OK;
+        return KRES_OK;
     }
-    if (ld32(rq.raw) != 0x49434653) { ipc_log(se->service + ": bad SFCI magic (domain message?)"); write_response(tls, R_HLE_UNIMPL, {}, {}); return R_OK; }
+    if (ld32(rq.raw) != 0x49434653) { ipc_log(se->service + ": bad SFCI magic (domain message?)"); write_response(tls, R_HLE_UNIMPL, {}, {}); return KRES_OK; }
     const uint32_t cmd = ld32(rq.raw + 8);
     const uint64_t payload = rq.raw + 16;
 
     if (control) {
         switch (cmd) {
-            case 3: write_response(tls, R_OK, {0u}, {}); return R_OK;   // QueryPointerBufferSize -> 0
+            case 3: write_response(tls, KRES_OK, {0u}, {}); return KRES_OK;   // QueryPointerBufferSize -> 0
             case 2: case 4: {                                              // CloneCurrentObject(Ex)
                 std::unique_lock<std::mutex> lk(K);
                 uint32_t h = new_handle_locked(Obj{Kind::Session, nullptr, nullptr, std::make_shared<Session>(*se)});
                 lk.unlock();
-                write_response(tls, R_OK, {}, {h});
-                return R_OK;
+                write_response(tls, KRES_OK, {}, {h});
+                return KRES_OK;
             }
             default:
                 snprintf(hdr, sizeof hdr, ": control command %u not implemented (domains are unsupported)", cmd);
                 ipc_log(se->service + hdr);
                 write_response(tls, R_HLE_UNIMPL, {}, {});
-                return R_OK;
+                return KRES_OK;
         }
     }
 
+    if (se->service == "fsp-srv") {
+        if (cmd == 1) { ipc_log("fsp-srv: SetCurrentProcess"); write_response(tls, KRES_OK, {}, {}); return KRES_OK; }
+        if (cmd == 200) {   // OpenDataStorageByCurrentProcess: the game's RomFS, served as a raw read-only storage
+            auto fs = rt_romfs::current();
+            if (!fs) { ipc_log("fsp-srv: OpenDataStorageByCurrentProcess -> no RomFS mounted"); write_response(tls, R_FS_NOT_FOUND, {}, {}); return KRES_OK; }
+            if (!fs->is_image()) { ipc_log("fsp-srv: OpenDataStorageByCurrentProcess -> RomFS is a folder; the guest needs a romfs.bin image to parse"); write_response(tls, R_HLE_UNIMPL, {}, {}); return KRES_OK; }
+            std::unique_lock<std::mutex> lk(K);
+            auto st = std::make_shared<Session>(); st->service = "fs:IStorage";
+            const uint32_t h = new_handle_locked(Obj{Kind::Session, nullptr, nullptr, st});
+            lk.unlock();
+            ipc_log("fsp-srv: OpenDataStorageByCurrentProcess -> RomFS storage");
+            write_response(tls, KRES_OK, {}, {h});
+            return KRES_OK;
+        }
+        snprintf(hdr, sizeof hdr, "fsp-srv: command %u not implemented", cmd);
+        ipc_log(hdr);
+        write_response(tls, R_HLE_UNIMPL, {}, {});
+        return KRES_OK;
+    }
+    if (se->service == "fs:IStorage") {
+        auto fs = rt_romfs::current();
+        if (!fs || !fs->is_image()) { write_response(tls, R_FS_NOT_FOUND, {}, {}); return KRES_OK; }
+        if (cmd == 4) { const uint64_t sz = fs->image_size(); write_response(tls, KRES_OK, {(uint32_t)sz, (uint32_t)(sz >> 32)}, {}); return KRES_OK; }   // GetSize
+        if (cmd == 2) { write_response(tls, KRES_OK, {}, {}); return KRES_OK; }                                                                           // Flush
+        if (cmd == 0) {   // Read(u64 offset, u64 length) -> B buffer
+            uint64_t offset, length; memcpy(&offset, g_mem + payload, 8); memcpy(&length, g_mem + payload + 8, 8);
+            if (rq.nb < 1) { ipc_log("RomFS storage: Read without an output buffer descriptor"); write_response(tls, R_HLE_UNIMPL, {}, {}); return KRES_OK; }
+            const uint32_t w0 = ld32(rq.b_desc), w1 = ld32(rq.b_desc + 4), w2 = ld32(rq.b_desc + 8);
+            const uint64_t baddr = w1 | ((uint64_t)((w2 >> 28) & 0xF) << 32) | ((uint64_t)((w2 >> 2) & 0x7) << 36);
+            const uint64_t bsize = w0 | ((uint64_t)((w2 >> 24) & 0xF) << 32);
+            if (!in_mem(baddr, bsize) || length > bsize) { ipc_log("RomFS storage: Read buffer outside guest memory or too small"); write_response(tls, R_INVALID_SIZE, {}, {}); return KRES_OK; }
+            if (length > fs->image_size() || offset > fs->image_size() - length) { write_response(tls, R_FS_OUT_OF_RANGE, {}, {}); return KRES_OK; }
+            if (length && fs->read_image(offset, g_mem + baddr, (size_t)length) < 0) { write_response(tls, R_FS_OUT_OF_RANGE, {}, {}); return KRES_OK; }
+            ++rt_romfs::g_reads; rt_romfs::g_bytes += length;
+            write_response(tls, KRES_OK, {}, {});
+            return KRES_OK;
+        }
+        snprintf(hdr, sizeof hdr, "RomFS storage: command %u not implemented (read-only)", cmd);
+        ipc_log(hdr);
+        write_response(tls, R_HLE_UNIMPL, {}, {});
+        return KRES_OK;
+    }
     if (se->service == "sm:") {
-        if (cmd == 0) { ipc_log("sm: Initialize"); write_response(tls, R_OK, {}, {}); return R_OK; }
+        if (cmd == 0) { ipc_log("sm: Initialize"); write_response(tls, KRES_OK, {}, {}); return KRES_OK; }
         if (cmd == 1) {
             uint64_t nm; memcpy(&nm, g_mem + payload, 8);
             const std::string svc = name8(nm);
-            // No guest-visible services are implemented yet: report exactly which one the game asked for.
+            if (svc == "fsp-srv") {
+                std::unique_lock<std::mutex> lk(K);
+                auto fsrv = std::make_shared<Session>(); fsrv->service = "fsp-srv";
+                const uint32_t h = new_handle_locked(Obj{Kind::Session, nullptr, nullptr, fsrv});
+                lk.unlock();
+                ipc_log("sm: GetService('fsp-srv') -> filesystem service (RomFS storage only)");
+                write_response(tls, KRES_OK, {}, {h});
+                return KRES_OK;
+            }
+            // Everything else is not implemented yet: report exactly which service the game asked for.
             ipc_log("sm: GetService('" + svc + "') -> not registered (service not implemented)");
             write_response(tls, R_SM_NOT_REGISTERED, {}, {});
-            return R_OK;
+            return KRES_OK;
         }
         snprintf(hdr, sizeof hdr, "sm: command %u not implemented", cmd);
         ipc_log(hdr);
         write_response(tls, R_HLE_UNIMPL, {}, {});
-        return R_OK;
+        return KRES_OK;
     }
     snprintf(hdr, sizeof hdr, ": command %u not implemented", cmd);
     ipc_log(se->service + hdr);
     write_response(tls, R_HLE_UNIMPL, {}, {});
-    return R_OK;
+    return KRES_OK;
 }
 
 }  // namespace
@@ -491,9 +553,9 @@ void rt_svc(Ctx& c, unsigned imm) {
             if ((size & 0x1FFFFF) || size > HEAP_MAX) { ret(R_INVALID_SIZE); return; }
             { std::lock_guard<std::mutex> l(g_mu); g_heap_size = size; }
             rt_region_add("heap", HEAP_BASE, size, RT_PERM_R | RT_PERM_W);
-            ret(R_OK); x[1] = HEAP_BASE; return;
+            ret(KRES_OK); x[1] = HEAP_BASE; return;
         }
-        case 0x02: case 0x03: ret(R_OK); return;   // SetMemoryPermission / SetMemoryAttribute: accepted, flat memory ignores them
+        case 0x02: case 0x03: ret(KRES_OK); return;   // SetMemoryPermission / SetMemoryAttribute: accepted, flat memory ignores them
         case 0x06: {   // QueryMemory(x0 info*, x2 addr) -> w0 result, x1 page info
             const uint64_t addr = x[2], out = x[0];
             if (!in_mem(out, 0x28)) { ret(R_INVALID_ADDR); return; }
@@ -511,7 +573,7 @@ void rt_svc(Ctx& c, unsigned imm) {
             rt_st<uint64_t>(out + 0, base); rt_st<uint64_t>(out + 8, size); rt_st<uint32_t>(out + 16, type);
             rt_st<uint32_t>(out + 20, 0); rt_st<uint32_t>(out + 24, perm); rt_st<uint32_t>(out + 28, 0);
             rt_st<uint32_t>(out + 32, 0); rt_st<uint32_t>(out + 36, 0);
-            ret(R_OK); x[1] = 0; return;
+            ret(KRES_OK); x[1] = 0; return;
         }
         case 0x07: {   // ExitProcess
             std::lock_guard<std::mutex> l(K);
@@ -532,7 +594,7 @@ void rt_svc(Ctx& c, unsigned imm) {
             t->id = g_next_tid++; t->tls = TLS_BASE + (g_tls_slot++) * TLS_STRIDE;
             t->handle = new_handle_locked(Obj{Kind::Thread, t, nullptr, nullptr});
             ++g_threads_created;
-            ret(R_OK); x[1] = t->handle; return;
+            ret(KRES_OK); x[1] = t->handle; return;
         }
         case 0x09: {   // StartThread(w0 handle)
             std::shared_ptr<Thread> t;
@@ -550,7 +612,7 @@ void rt_svc(Ctx& c, unsigned imm) {
             }
             pthread_attr_destroy(&attr);
             ++g_threads_started;
-            ret(R_OK); return;
+            ret(KRES_OK); return;
         }
         case 0x0A: {   // ExitThread
             std::lock_guard<std::mutex> l(K);
@@ -573,12 +635,12 @@ void rt_svc(Ctx& c, unsigned imm) {
             const uint32_t h = (uint32_t)(imm == 0x0C ? x[1] : imm == 0x0E ? x[2] : x[0]);
             auto t = thread_by_handle_locked(h);
             if (!t) { ret(R_INVALID_HANDLE); return; }
-            if (imm == 0x0C) { ret(R_OK); x[1] = (uint64_t)t->prio; return; }
-            if (imm == 0x0E) { ret(R_OK); x[1] = (uint64_t)t->core; x[2] = t->affinity; return; }
-            if (imm == 0x0D) { if ((int32_t)x[1] < 0 || (int32_t)x[1] > 63) { ret(R_INVALID_PRIORITY); return; } t->prio = (int)(int32_t)x[1]; ret(R_OK); return; }
+            if (imm == 0x0C) { ret(KRES_OK); x[1] = (uint64_t)t->prio; return; }
+            if (imm == 0x0E) { ret(KRES_OK); x[1] = (uint64_t)t->core; x[2] = t->affinity; return; }
+            if (imm == 0x0D) { if ((int32_t)x[1] < 0 || (int32_t)x[1] > 63) { ret(R_INVALID_PRIORITY); return; } t->prio = (int)(int32_t)x[1]; ret(KRES_OK); return; }
             bool ok; const uint32_t cc = clamp_core((int32_t)x[1], ok);
             if (!ok) { ret(R_INVALID_PROCESSOR); return; }
-            t->core = (int)cc; t->affinity = x[2]; ret(R_OK); return;
+            t->core = (int)cc; t->affinity = x[2]; ret(KRES_OK); return;
         }
         case 0x10: x[0] = 0; return;   // GetCurrentProcessorNumber
         case 0x11: case 0x12: case 0x17: {   // SignalEvent / ClearEvent / ResetSignal (w0 handle)
@@ -588,17 +650,17 @@ void rt_svc(Ctx& c, unsigned imm) {
             Event& e = *it->second.ev;
             if (imm == 0x11) {
                 if (it->second.kind != Kind::WEvent) { ret(R_INVALID_HANDLE); return; }
-                e.signaled = true; KCV.notify_all(); ret(R_OK); return;
+                e.signaled = true; KCV.notify_all(); ret(KRES_OK); return;
             }
             if (imm == 0x17) { if (it->second.kind != Kind::REvent) { ret(R_INVALID_HANDLE); return; } if (!e.signaled) { ret(R_INVALID_STATE); return; } }
-            e.signaled = false; ret(R_OK); return;
+            e.signaled = false; ret(KRES_OK); return;
         }
         case 0x16: {   // CloseHandle
             std::lock_guard<std::mutex> l(K);
             const uint32_t h = (uint32_t)x[0];
             if (h == PSEUDO_CUR_THREAD || h == PSEUDO_CUR_PROCESS || !g_objs.erase(h)) { ret(R_INVALID_HANDLE); return; }
             if (g_handles_open.load() > 0) --g_handles_open;
-            ret(R_OK); return;
+            ret(KRES_OK); return;
         }
         case 0x18: {   // WaitSynchronization(x1 handles*, w2 count, x3 timeout) -> w0 result, w1 index
             const uint32_t count = (uint32_t)x[2]; const int64_t timeout = (int64_t)x[3];
@@ -627,19 +689,19 @@ void rt_svc(Ctx& c, unsigned imm) {
             else wait_locked(lk, timeout, pred);
             if (cancelled) { me->cancelled = false; ret(R_CANCELLED); x[1] = 0xFFFFFFFFu; return; }
             if (found < 0) { ret(R_TIMED_OUT); x[1] = 0xFFFFFFFFu; return; }
-            ret(R_OK); x[1] = (uint64_t)found; return;
+            ret(KRES_OK); x[1] = (uint64_t)found; return;
         }
         case 0x19: {   // CancelSynchronization(w0 thread)
             std::lock_guard<std::mutex> l(K);
             auto t = thread_by_handle_locked((uint32_t)x[0]);
             if (!t) { ret(R_INVALID_HANDLE); return; }
-            t->cancelled = true; KCV.notify_all(); ret(R_OK); return;
+            t->cancelled = true; KCV.notify_all(); ret(KRES_OK); return;
         }
         case 0x1A: {   // ArbitrateLock(w0 owner tag, x1 mutex addr, w2 my tag)
             const uint64_t addr = x[1]; const uint32_t owner = (uint32_t)x[0], tag = (uint32_t)x[2];
             if (!word_ok(addr)) { ret(R_INVALID_ADDR); return; }
             std::unique_lock<std::mutex> lk(K);
-            if (aload(addr) != (owner | MUTEX_HAS_LISTENERS)) { ret(R_OK); return; }   // owner changed already: caller retries
+            if (aload(addr) != (owner | MUTEX_HAS_LISTENERS)) { ret(KRES_OK); return; }   // owner changed already: caller retries
             MutexWaiter w{tag};
             g_mx[addr].push_back(&w);
             KCV.wait(lk, [&] { return w.granted || g_exit; });
@@ -648,13 +710,13 @@ void rt_svc(Ctx& c, unsigned imm) {
                 for (auto it = q.begin(); it != q.end(); ++it) if (*it == &w) { q.erase(it); break; }
                 throw_exit_locked();
             }
-            ret(R_OK); return;
+            ret(KRES_OK); return;
         }
         case 0x1B: {   // ArbitrateUnlock(x0 mutex addr)
             if (!word_ok(x[0])) { ret(R_INVALID_ADDR); return; }
             std::lock_guard<std::mutex> l(K);
             release_mutex_locked(x[0]);
-            ret(R_OK); return;
+            ret(KRES_OK); return;
         }
         case 0x1C: {   // WaitProcessWideKeyAtomic(x0 mutex addr, x1 key, w2 tag, x3 timeout)
             const uint64_t maddr = x[0], key = x[1]; const uint32_t tag = (uint32_t)x[2]; const int64_t timeout = (int64_t)x[3];
@@ -671,7 +733,7 @@ void rt_svc(Ctx& c, unsigned imm) {
                 ret(R_TIMED_OUT); return;           // timed out: the mutex is NOT held (guest relocks)
             }
             acquire_mutex_locked(lk, maddr, tag);   // signalled: return holding the mutex
-            ret(R_OK); return;
+            ret(KRES_OK); return;
         }
         case 0x1D: {   // SignalProcessWideKey(x0 key, w1 count): count <= 0 wakes everyone
             const int32_t count = (int32_t)x[1];
@@ -692,7 +754,7 @@ void rt_svc(Ctx& c, unsigned imm) {
             std::lock_guard<std::mutex> l(K);
             auto se = std::make_shared<Session>(); se->service = "sm:";
             const uint32_t h = new_handle_locked(Obj{Kind::Session, nullptr, nullptr, se});
-            ret(R_OK); x[1] = h; return;
+            ret(KRES_OK); x[1] = h; return;
         }
         case 0x21: {   // SendSyncRequest(w0 session)
             std::shared_ptr<Session> se; uint64_t tls;
@@ -701,12 +763,12 @@ void rt_svc(Ctx& c, unsigned imm) {
               se = it->second.se; tls = cur_locked()->tls; }
             ret(ipc_dispatch(se, tls)); return;
         }
-        case 0x24: { ret(R_OK); x[1] = 0x80; return; }   // GetProcessId
+        case 0x24: { ret(KRES_OK); x[1] = 0x80; return; }   // GetProcessId
         case 0x25: {   // GetThreadId(w1 handle) -> w0 result, x1 id
             std::lock_guard<std::mutex> l(K);
             auto t = thread_by_handle_locked((uint32_t)x[1]);
             if (!t) { ret(R_INVALID_HANDLE); return; }
-            ret(R_OK); x[1] = t->id; return;
+            ret(KRES_OK); x[1] = t->id; return;
         }
         case 0x26: rt_fail("[svc] Break: reason=0x%llx info=0x%llx size=0x%llx (guest abort)", (unsigned long long)x[0], (unsigned long long)x[1], (unsigned long long)x[2]);
         case 0x27: {   // OutputDebugString(x0 ptr, x1 len)
@@ -717,10 +779,10 @@ void rt_svc(Ctx& c, unsigned imm) {
                 std::lock_guard<std::mutex> l(g_mu);
                 g_debug_tail += s; if (g_debug_tail.size() > 2048) g_debug_tail.erase(0, g_debug_tail.size() - 2048);
             }
-            ret(R_OK); return;
+            ret(KRES_OK); return;
         }
         case 0x29: {   // GetInfo(x1 type, x2 handle, x3 subtype) -> w0 result, x1 value
-            uint64_t v = 0; uint32_t r = R_OK;
+            uint64_t v = 0; uint32_t r = KRES_OK;
             switch (x[1]) {
                 case 0: v = 0xF; break;                          case 1: v = 0xFFFFFFFFFFFFFFFFull; break;
                 case 2: v = 0x08000000; break;                   case 3: v = 0x08000000; break;
@@ -757,7 +819,7 @@ void rt_svc(Ctx& c, unsigned imm) {
                 if (g_exit) throw_exit_locked();
                 ret(R_TIMED_OUT); return;
             }
-            ret(R_OK); return;
+            ret(KRES_OK); return;
         }
         case 0x35: {   // SignalToAddress(x0 addr, w1 type, w2 value, w3 count)
             const uint64_t addr = x[0]; const uint32_t type = (uint32_t)x[1]; const int32_t value = (int32_t)x[2]; const int32_t count = (int32_t)x[3];
@@ -769,14 +831,14 @@ void rt_svc(Ctx& c, unsigned imm) {
             auto it = g_addrq.find(addr); int n = 0;
             while (it != g_addrq.end() && !it->second.empty() && (count <= 0 || n < count)) { it->second.front()->woken = true; it->second.pop_front(); ++n; }
             if (it != g_addrq.end() && it->second.empty()) g_addrq.erase(it);
-            KCV.notify_all(); ret(R_OK); return;
+            KCV.notify_all(); ret(KRES_OK); return;
         }
         case 0x45: {   // CreateEvent() -> w0 result, w1 writable handle, w2 readable handle
             std::lock_guard<std::mutex> l(K);
             auto ev = std::make_shared<Event>();
             const uint32_t wh = new_handle_locked(Obj{Kind::WEvent, nullptr, ev, nullptr});
             const uint32_t rh = new_handle_locked(Obj{Kind::REvent, nullptr, ev, nullptr});
-            ret(R_OK); x[1] = wh; x[2] = rh; return;
+            ret(KRES_OK); x[1] = wh; x[2] = rh; return;
         }
         default:
             rt_fail("[svc] 0x%x %s not implemented (x0=0x%llx x1=0x%llx x2=0x%llx x3=0x%llx)", imm, svc_name(imm),

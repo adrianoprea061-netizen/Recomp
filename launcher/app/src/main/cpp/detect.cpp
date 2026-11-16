@@ -95,6 +95,20 @@ Probe probeFile(int fd, const std::string& name) {
       return {"xci", "XCI cartridge image, " + num(size >> 20) + " MB (partitions are not read here)"};
   }
 
+  // Plain RomFS image (no magic number): strict header validation. Header size 0x50, four tables in order inside the file,
+  // and a root directory entry with parent 0 and an empty name.
+  if (got >= 0x50 && size >= 0x50 && le64(h) == 0x50) {
+    const uint64_t dh = le64(h + 8), dhs = le64(h + 16), dm = le64(h + 24), dms = le64(h + 32), fh = le64(h + 40), fhs = le64(h + 48),
+                   fm = le64(h + 56), fms = le64(h + 64), data = le64(h + 72);
+    auto ok = [&](uint64_t off, uint64_t len) { return off <= size && len <= size - off; };
+    if (dh >= 0x50 && ok(dh, dhs) && dm >= dh + dhs && ok(dm, dms) && dms >= 24 && fh >= dm + dms && ok(fh, fhs) && fm >= fh + fhs &&
+        ok(fm, fms) && data >= fm + fms && data <= size) {
+      uint8_t root[24] = {};
+      if (readAt(fd, root, sizeof root, dm) == sizeof root && le32(root) == 0 && le32(root + 20) == 0)
+        return {"romfs", "RomFS image, " + num(size >> 20) + " MB (plain, not decrypted)"};
+    }
+  }
+
   if (ln == "image.bin") return {"image", "recompiler image, " + num(size) + " bytes"};
   return {"other", num(size) + " bytes, not recognised"};
 }

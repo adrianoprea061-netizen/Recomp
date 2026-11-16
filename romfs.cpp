@@ -29,17 +29,12 @@ bool readAt(int fd, uint64_t off, void* dst, size_t n) {
 }
 bool range(uint64_t off, uint64_t len, uint64_t total) { return off <= total && len <= total - off; }
 bool nameAt(int fd, uint64_t base, uint64_t area_size, uint32_t rel, uint32_t len, std::string& out) {
-  if ((len & 1u) || len > 0x8000 || !range(rel, len, area_size)) return false;
+  // Switch RomFS names are UTF-8 bytes (only the 3DS format uses UTF-16). The root directory has an empty name.
+  if (len > 0x400 || !range(rel, len, area_size)) return false;
   std::vector<unsigned char> raw(len);
   if (len && !readAt(fd, base + rel, raw.data(), len)) return false;
-  out.clear();
-  // RomFS names are UTF-16LE. Preserve ASCII; replace other code units safely for diagnostics.
-  for (size_t i = 0; i < raw.size(); i += 2) {
-    uint16_t c = uint16_t(raw[i]) | (uint16_t(raw[i + 1]) << 8);
-    if (c >= 0x20 && c <= 0x7e) out.push_back(static_cast<char>(c));
-    else if (c == '/' || c == '\\' || c == 0) return false;
-    else out.push_back('?');
-  }
+  out.assign(raw.begin(), raw.end());
+  for (unsigned char c : raw) if (c < 0x20 || c == 0x7f || c == '/') return false;
   return true;
 }
 struct Dir { uint32_t parent, sibling, child_dir, child_file, name_len; std::string name; };
