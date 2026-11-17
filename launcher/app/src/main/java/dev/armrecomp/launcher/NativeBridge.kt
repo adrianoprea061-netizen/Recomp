@@ -23,6 +23,11 @@ object NativeBridge {
         return nativeLiftNsoToCpp(nsoPath, outDir, baseAddr, funcsPerFile, callback)
     }
 
+    external fun engineStatus(): String
+    external fun listPfs0(fd: Int): String
+    external fun inspectXci(fd: Int): String
+    external fun inspectRomFs(fd: Int): String
+    external fun runSelfTests(): String
     external fun runGame(imagePath: String, baseAddr: Long): String
     external fun functionCount(): Int
     external fun diagnostics(): String
@@ -33,6 +38,8 @@ object NativeBridge {
     external fun romFsList(path: String): String
     external fun romFsStat(path: String): String
     external fun romFsRead(path: String, offset: Long, length: Int): String
+    external fun vulkanProbe(): String
+    external fun probeFile(fd: Int, name: String): String
 
     private external fun nativeLiftNsoToCpp(
         nsoPath: String,
