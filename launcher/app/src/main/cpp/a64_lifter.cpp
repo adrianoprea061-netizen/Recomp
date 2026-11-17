@@ -1653,6 +1653,35 @@ LiftResult liftNsoToCppProject(
             writeAtomicText(outDir + "/imports.txt", imp.str());
         }
 
+        // Keep a durable report beside generated sources so users can distinguish
+        // successful translation from unsupported instructions and later build failures.
+        {
+            std::ostringstream report;
+            report << "ARM Recomp Launcher NSO -> C++ lift report\n";
+            report << "Build ID: " << res.buildIdHex << "\n";
+            report << "Guest base: " << hexAddr(res.baseAddr) << "\n";
+            report << "Relocated image bytes: " << res.imageBytes << "\n";
+            report << "Discovered functions: " << res.functionCount << "\n";
+            report << "C++ source chunks: " << res.chunkFileCount << "\n";
+            report << "Instructions decoded: " << res.instructionCount << "\n";
+            report << "Instructions lifted: " << res.liftedCount << "\n";
+            report << "Unsupported instructions: " << res.unimplCount << "\n";
+            const double coverage = res.instructionCount == 0 ? 0.0 :
+                (100.0 * static_cast<double>(res.liftedCount) / static_cast<double>(res.instructionCount));
+            char coverageText[32];
+            std::snprintf(coverageText, sizeof(coverageText), "%.2f%%", coverage);
+            report << "Decoder coverage (not runtime correctness): " << coverageText << "\n\n";
+            report << "Unsupported opcode groups:\n";
+            for (const auto& item : res.unimplHistogram) {
+                report << "  " << item.first << ": " << item.second << "\n";
+            }
+            report << "\nGenerated outputs:\n";
+            report << "  image.bin\n  src/functions.h\n  src/table.cpp\n  src/part_*.cpp\n  imports.txt\n";
+            report << "\nIMPORTANT: generated C++ is not compiled by this operation.\n";
+            report << "A high decoder coverage percentage does not prove semantic correctness or game compatibility.\n";
+            writeAtomicText(outDir + "/LIFT-REPORT.txt", report.str());
+        }
+
         if (progress) {
             progress(100, "Lifted " + std::to_string(res.functionCount) + " functions (" +
                           std::to_string(res.liftedCount) + "/" + std::to_string(res.instructionCount) + " insns).");

@@ -1,4 +1,4 @@
-# ARM Recomp Launcher: single APK (v0.5.0)
+# ARM Recomp Launcher: single APK (v0.16.0)
 
 One APK (`dev.armrecomp.launcher`) with a Kotlin launcher and one native library, `libarmrecomp_native.so`:
 
@@ -44,3 +44,9 @@ This is the input-staging/validation phase only. Runtime NSO-to-C++ lifting and 
 The main screen now opens a separate guided setup activity. It accepts an already-decrypted ExeFS folder containing `main`, `sdk`, and `subsdk0`, plus either a single RomFS image or multiple split RomFS parts. The app checks the three NSO0 headers, estimates required storage, copies ExeFS into app-private storage, joins selected RomFS parts in natural filename order, runs the existing static NSO analyzer on `main`, and writes `SETUP-MANIFEST.txt` and `NSO-ANALYSIS.txt`.
 
 Only the already-decrypted dump route from the supplied setup bundle was integrated. The NSP/XCI + `prod.keys` route was intentionally not added. The Gemini bundle's native decrypt, unpack, lift, and compile JNI methods were progress-only placeholders: they did not actually decrypt data, write unpacked NSO output, generate C++ files, or create a shared library. They were not copied over the existing native engine. This version still does not produce a playable native BOTW port.
+
+
+## Experimental on-device NSO lifting (v0.16.0)
+The Guided Setup screen now offers an opt-in **Generate experimental C++ from main NSO** step. When enabled, the native AArch64 lifter processes the already-decrypted `main` NSO and writes `native-project/image.bin`, `native-project/src/part_*.cpp`, `functions.h`, `table.cpp`, `imports.txt`, and `LIFT-REPORT.txt` in app-private storage. Progress and cooperative cancellation are connected to the setup UI. The option is off by default because generated source can consume significant time and storage.
+
+This is source generation only. The app does not compile the generated C++ into a shared library or load it at runtime. The lift report lists unsupported instruction groups; its decoder coverage is not a measure of semantic correctness. A generated project is not a playable BOTW port.

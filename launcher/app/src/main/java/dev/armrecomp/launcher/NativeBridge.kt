@@ -23,6 +23,8 @@ object NativeBridge {
         return nativeLiftNsoToCpp(nsoPath, outDir, baseAddr, funcsPerFile, callback)
     }
 
+    external fun loadGeneratedModule(privatePath: String): String
+    external fun generatedModuleStatus(): String
     external fun engineStatus(): String
     external fun listPfs0(fd: Int): String
     external fun inspectXci(fd: Int): String

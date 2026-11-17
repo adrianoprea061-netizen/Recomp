@@ -7,6 +7,10 @@
 #include <exception>
 #include <string>
 #include <unistd.h>
+#include <dlfcn.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <elf.h>
 #include <android/log.h>
 #include "runtime/botw_rt.h"
 #include "a64_lifter.h"
@@ -14,6 +18,8 @@
 namespace {
 struct Job { std::string path; uint64_t base; std::string result; };
 std::atomic<bool> g_running{false};
+void* g_loaded_module = nullptr;
+std::string g_loaded_module_path;
 
 std::string str_of(JNIEnv* env, jstring j) {
   if (!j) return {};
@@ -132,6 +138,62 @@ Java_dev_armrecomp_launcher_NativeBridge_nativeLiftNsoToCpp(
                 res.functionCount, res.liftedCount, res.instructionCount, pctLifted, res.chunkFileCount);
   __android_log_print(ANDROID_LOG_INFO, "armrecomp", "%s", summary);
   return JNI_TRUE;
+}
+
+
+// Load a generated ARM64 module built against the v1 runtime ABI.
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_armrecomp_launcher_NativeBridge_loadGeneratedModule(JNIEnv* env, jobject, jstring path) {
+  if (g_loaded_module) return env->NewStringUTF("A generated module is already loaded; restart the app before replacing it.");
+  std::string modulePath = str_of(env, path);
+  struct stat st {};
+  if (modulePath.empty() || stat(modulePath.c_str(), &st) != 0 || !S_ISREG(st.st_mode))
+    return env->NewStringUTF("Module file is missing or is not a regular file.");
+  if (st.st_size < static_cast<off_t>(sizeof(Elf64_Ehdr)) || st.st_size > (512ll * 1024ll * 1024ll))
+    return env->NewStringUTF("Module size is outside the accepted range (ELF header–512 MiB).");
+  // Reject wrong-architecture or non-shared-object files before dlopen executes constructors.
+  Elf64_Ehdr ehdr{};
+  int fd = open(modulePath.c_str(), O_RDONLY | O_CLOEXEC);
+  ssize_t headerBytes = fd >= 0 ? read(fd, &ehdr, sizeof(ehdr)) : -1;
+  if (fd >= 0) close(fd);
+  if (headerBytes != static_cast<ssize_t>(sizeof(ehdr)) ||
+      ehdr.e_ident[EI_MAG0] != ELFMAG0 || ehdr.e_ident[EI_MAG1] != ELFMAG1 ||
+      ehdr.e_ident[EI_MAG2] != ELFMAG2 || ehdr.e_ident[EI_MAG3] != ELFMAG3 ||
+      ehdr.e_ident[EI_CLASS] != ELFCLASS64 || ehdr.e_ident[EI_DATA] != ELFDATA2LSB ||
+      ehdr.e_type != ET_DYN || ehdr.e_machine != EM_AARCH64)
+    return env->NewStringUTF("Selected file is not a 64-bit little-endian ARM64 ELF shared library.");
+  void* handle = dlopen(modulePath.c_str(), RTLD_NOW | RTLD_LOCAL);
+  if (!handle) {
+    const char* err = dlerror();
+    return env->NewStringUTF((std::string("dlopen failed: ") + (err ? err : "unknown error")).c_str());
+  }
+  using AbiFn = uint32_t (*)();
+  using RegisterFn = void (*)();
+  dlerror();
+  auto abi = reinterpret_cast<AbiFn>(dlsym(handle, "armrecomp_module_abi"));
+  const char* abiErr = dlerror();
+  auto reg = reinterpret_cast<RegisterFn>(dlsym(handle, "armrecomp_module_register"));
+  const char* regErr = dlerror();
+  if (abiErr || regErr || !abi || !reg || abi() != 1u) {
+    std::string why = "Module ABI mismatch: expected ABI v1 exports.";
+    if (abiErr) why += std::string(" ") + abiErr;
+    if (regErr) why += std::string(" ") + regErr;
+    dlclose(handle);
+    return env->NewStringUTF(why.c_str());
+  }
+  try { reg(); }
+  catch (...) { dlclose(handle); return env->NewStringUTF("Module registration raised an exception; module was rejected."); }
+  g_loaded_module = handle;
+  g_loaded_module_path = modulePath;
+  return env->NewStringUTF(("Loaded generated ARM64 module. Registered functions: " +
+      std::to_string(rt_function_count()) + ". This does not mean the game can boot.").c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_armrecomp_launcher_NativeBridge_generatedModuleStatus(JNIEnv* env, jobject) {
+  if (!g_loaded_module) return env->NewStringUTF("No generated module loaded.");
+  return env->NewStringUTF(("Loaded: " + g_loaded_module_path + "\nRegistered functions: " +
+      std::to_string(rt_function_count())).c_str());
 }
 
 // ---- Existing Runtime & RomFS JNI Entry Points ----

@@ -10,6 +10,7 @@ import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -44,6 +45,7 @@ class GuidedSetupActivity : Activity() {
     private lateinit var chooseSplit: Button
     private lateinit var start: Button
     private lateinit var cancel: Button
+    private lateinit var generateCpp: CheckBox
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -91,6 +93,12 @@ class GuidedSetupActivity : Activity() {
         romfsLabel = label("No RomFS selected")
         root.addView(romfsLabel)
         root.addView(heading("3. Verify and stage", 17f))
+        generateCpp = CheckBox(this).apply {
+            text = "Also generate experimental C++ from main NSO (may use substantial storage/time)"
+            setTextColor(0xFFF1F5F9.toInt())
+            isChecked = false
+        }
+        root.addView(generateCpp, fullWidth())
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             progress = 0
@@ -203,6 +211,7 @@ class GuidedSetupActivity : Activity() {
             status.text = "Select a RomFS image or all of its split parts."
             return
         }
+        val requestCppGeneration = generateCpp.isChecked
         cancelled = false
         busy = true
         setControls(false)
@@ -210,7 +219,7 @@ class GuidedSetupActivity : Activity() {
         status.text = "Checking selected files…"
         io.execute {
             val result = try {
-                prepareWorkspace(tree, singleRomfs, splitRomfs.toList())
+                prepareWorkspace(tree, singleRomfs, splitRomfs.toList(), requestCppGeneration)
             } catch (e: InterruptedException) {
                 File(filesDir, "gemini-guided-setup").deleteRecursively()
                 "Setup cancelled. Incomplete workspace was discarded."
@@ -232,11 +241,17 @@ class GuidedSetupActivity : Activity() {
         chooseExefs.isEnabled = enabled
         chooseRomfs.isEnabled = enabled
         chooseSplit.isEnabled = enabled
+        generateCpp.isEnabled = enabled
         start.isEnabled = enabled
         cancel.isEnabled = !enabled
     }
 
-    private fun prepareWorkspace(tree: Uri, oneRomfs: Uri?, manyRomfs: List<Uri>): String {
+    private fun prepareWorkspace(
+        tree: Uri,
+        oneRomfs: Uri?,
+        manyRomfs: List<Uri>,
+        shouldGenerateCpp: Boolean
+    ): String {
         val exefsEntries = listTreeFiles(tree)
         val byName = exefsEntries.associateBy { it.name.lowercase() }
         val required = listOf("main", "sdk", "subsdk0")
@@ -312,6 +327,35 @@ class GuidedSetupActivity : Activity() {
             "NSO analysis unavailable: native ARM64 library is not loaded on this device."
         }
         File(workspace, "NSO-ANALYSIS.txt").writeText(analysis)
+
+        // Run the native AArch64 -> C++ lifter on the staged, already-decrypted main NSO.
+        // This emits source and a relocated image only; it does not compile or boot the game.
+        val generatedDir = File(workspace, "native-project")
+        var liftSucceeded = false
+        var liftMessage = when {
+            !shouldGenerateCpp -> "Skipped by user; enable experimental C++ generation to run the lifter."
+            !NativeBridge.loaded -> "Skipped: native library is not loaded."
+            else -> "Not started."
+        }
+        if (shouldGenerateCpp && NativeBridge.loaded && stagedMain.isFile) {
+            updateProgress(1, "Starting on-device AArch64-to-C++ translation…")
+            liftSucceeded = NativeBridge.liftNsoToCpp(
+                stagedMain.absolutePath,
+                generatedDir.absolutePath,
+                0x08000000L,
+                400
+            ) { percent, message ->
+                updateProgress(percent, message)
+                !cancelled
+            }
+            if (cancelled) throw InterruptedException()
+            liftMessage = if (liftSucceeded) {
+                "Generated C++ source and relocated image; see native-project/LIFT-REPORT.txt."
+            } else {
+                "Lifting failed. Check native logs and the NSO input; no compiled library was produced."
+            }
+        }
+        val liftReport = File(generatedDir, "LIFT-REPORT.txt")
         val manifest = buildString {
             appendLine("ARM Recomp Launcher guided setup")
             appendLine("Input: user-supplied, already-decrypted files")
@@ -325,11 +369,25 @@ class GuidedSetupActivity : Activity() {
             appendLine("RomFS validation: ${romfsValidation.lineSequence().firstOrNull() ?: "not available"}")
             appendLine()
             appendLine("No keys were read. No NSP/XCI/NCA content was decrypted.")
-            appendLine("The NSO report is static segment and instruction-family analysis only.")
-            appendLine("No instruction-to-C++ lifting, runtime compilation, or complete game runtime is included.")
+            appendLine("C++ generation requested: $shouldGenerateCpp")
+            appendLine("NSO-to-C++ lifting succeeded: $liftSucceeded")
+            appendLine("Lifter result: $liftMessage")
+            appendLine("Lifter report: ${liftReport.exists()}")
+            appendLine("Generated image.bin: ${File(generatedDir, "image.bin").exists()}")
+            appendLine("Generated source chunks: ${File(generatedDir, "src").listFiles()?.count { it.name.endsWith(".cpp") } ?: 0}")
+            appendLine()
+            appendLine("Generated C++ has not been compiled or executed.")
+            appendLine("AArch64 decoder coverage is not proof of correct game behavior.")
+            appendLine("The graphics, audio, input and full Horizon service runtime remain incomplete.")
         }
         File(workspace, "SETUP-MANIFEST.txt").writeText(manifest)
-        File(workspace, "setup-status.txt").writeText("INPUTS_STAGED_ANALYSIS_ONLY")
+        File(workspace, "setup-status.txt").writeText(
+            when {
+                liftSucceeded -> "CPP_GENERATED_NOT_COMPILED"
+                shouldGenerateCpp -> "INPUTS_STAGED_LIFT_FAILED_OR_UNAVAILABLE"
+                else -> "INPUTS_STAGED_ANALYSIS_ONLY"
+            }
+        )
         updateProgress(100, "Import and analysis finished.")
         return buildString {
             appendLine("DECRYPTED DUMP IMPORT COMPLETE")
@@ -338,8 +396,10 @@ class GuidedSetupActivity : Activity() {
             appendLine("RomFS bytes: ${romfsDest.length()}")
             appendLine("NSO analyzer: ${if (NativeBridge.loaded) "ran; see NSO-ANALYSIS.txt" else "not available"}")
             appendLine("RomFS validation: ${romfsValidation.lineSequence().firstOrNull() ?: "not available"}")
+            appendLine("AArch64 lifter: ${if (liftSucceeded) "generated C++ source" else if (shouldGenerateCpp) "failed or unavailable" else "not requested"}")
+            appendLine("Lifter report: ${if (liftReport.exists()) liftReport.absolutePath else "not available"}")
             appendLine()
-            append("This is staged input plus static analysis. It is not a compiled or playable BOTW port.")
+            append("Generated source is not compiled or playable. The full BOTW runtime is still incomplete.")
         }
     }
 

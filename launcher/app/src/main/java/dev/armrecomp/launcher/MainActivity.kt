@@ -17,6 +17,7 @@ class MainActivity : Activity() {
     private lateinit var report: TextView
     private val nsp = 10
     private val assets = 13
+    private val module = 14
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -41,6 +42,8 @@ class MainActivity : Activity() {
         }
         button(panel, "Diagnostics & graphics test") { startActivity(Intent(this, DiagnosticsActivity::class.java)) }
         button(panel, "Run engine self-test") { selfTest() }
+        button(panel, "Import and load compiled ARM64 module (.so)") { choose(module) }
+        button(panel, "Generated module status") { report.text = if (NativeBridge.loaded) NativeBridge.generatedModuleStatus() else "Native library unavailable." }
         button(panel, "Run recompiled game (image.bin)") { runGame() }
         button(panel, "Analyze and prepare decrypted dump on-device") { buildOnDevice() }
         button(panel, "Prepare recompilation job") { prepareJob() }
@@ -83,12 +86,35 @@ class MainActivity : Activity() {
         val flags = data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         try { contentResolver.takePersistableUriPermission(uri, flags) } catch (_: Exception) {}
         selected[requestCode] = uri
-        report.text = "${label(requestCode)} selected. URI permission saved for future app sessions.\nRun Validate selected inputs."
+        if (requestCode == module) {
+            importAndLoadModule(uri)
+        } else {
+            report.text = "${label(requestCode)} selected. URI permission saved for future app sessions.\nRun Validate selected inputs."
+        }
     }
 
     private fun label(code: Int) = when (code) {
-        nsp -> "NSP"; assets -> "Assets folder"
+        nsp -> "NSP"; assets -> "Assets folder"; module -> "Compiled ARM64 module"
         else -> "File"
+    }
+
+    private fun importAndLoadModule(uri: Uri) {
+        if (!NativeBridge.loaded) { report.text = "Native ARM64 library is unavailable on this device."; return }
+        report.text = "Copying module into app-private storage..."
+        io.execute {
+            val result = try {
+                val pickedName = displayName(uri)
+                if (!pickedName.endsWith(".so", ignoreCase = true)) throw java.io.IOException("Select a compiled .so module")
+                val dir = java.io.File(filesDir, "modules").apply { mkdirs() }
+                val target = java.io.File(dir, "generated-game.so")
+                contentResolver.openInputStream(uri)?.use { input ->
+                    target.outputStream().use { output -> input.copyTo(output) }
+                } ?: throw java.io.IOException("Could not open selected module")
+                if (target.length() < 4096L) throw java.io.IOException("Selected file is too small to be a native module")
+                NativeBridge.loadGeneratedModule(target.canonicalPath)
+            } catch (e: Exception) { "Module import/load failed: ${e.message ?: e.javaClass.simpleName}" }
+            runOnUiThread { report.text = result }
+        }
     }
 
     private fun validateInputs() {
