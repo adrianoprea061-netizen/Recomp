@@ -10,7 +10,7 @@ One APK (`dev.armrecomp.launcher`) with a Kotlin launcher and one native library
 
 ## Screens
 - **Game files:** a TOTKDroid-style screen: pick the folder with your own extracted game files, choose *Use them in place* (Android folder permission, no copy) or *Copy them* (into the app's storage), then *Set up game files* scans it. Files are recognised by their plain headers only (NSO executables with build id, NPDM title id, NSP/XCI containers, RomFS folders). It never decrypts anything; `.nca` files are listed by name and never opened.
-- **Main:** pick NSP / firmware / prod.keys / assets folder (access is only checked, keys are never read), inspect the NSP directory, run the engine self-test, run the recompiled game.
+- **Main:** pick an NSP for metadata inspection or an already-accessible assets folder; run the engine self-test or recompiled-game test. No key or firmware import is offered.
 - **Diagnostics & graphics test:** device and process RAM, GL ES / Vulkan info, a live Canvas surface test with FPS and worst frame time, the 4 GiB guest memory map, SVC call counts, last runtime error and guest debug output. Refreshes every second, also while the game runs.
 
 ## Build and test on a device
@@ -38,3 +38,9 @@ The on-device workspace step now invokes the native analyzer on a staged `main` 
 The main screen now includes **Build workspace on this device (decrypted dump)**. Select a folder through Android's Storage Access Framework. The app recursively scans it, stages relevant plain files into app-private storage, checks the `NSO0` header on `main`, and writes `BUILD-MANIFEST.txt` plus `build-status.txt`. It never opens NCA payloads or reads keys.
 
 This is the input-staging/validation phase only. Runtime NSO-to-C++ lifting and compiling generated code at runtime are not implemented in this version: the APK does not bundle a host-style LLVM/Clang toolchain, and the game-facing GPU/audio/Horizon services are incomplete. A successful staging report must not be interpreted as a built or playable game.
+
+
+## Guided decrypted-dump setup (v0.15.0)
+The main screen now opens a separate guided setup activity. It accepts an already-decrypted ExeFS folder containing `main`, `sdk`, and `subsdk0`, plus either a single RomFS image or multiple split RomFS parts. The app checks the three NSO0 headers, estimates required storage, copies ExeFS into app-private storage, joins selected RomFS parts in natural filename order, runs the existing static NSO analyzer on `main`, and writes `SETUP-MANIFEST.txt` and `NSO-ANALYSIS.txt`.
+
+Only the already-decrypted dump route from the supplied setup bundle was integrated. The NSP/XCI + `prod.keys` route was intentionally not added. The Gemini bundle's native decrypt, unpack, lift, and compile JNI methods were progress-only placeholders: they did not actually decrypt data, write unpacked NSO output, generate C++ files, or create a shared library. They were not copied over the existing native engine. This version still does not produce a playable native BOTW port.

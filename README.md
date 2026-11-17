@@ -21,3 +21,6 @@ Open `launcher/` as the Gradle project or run `gradle assembleDebug` from that d
 ## Content handling
 
 The app is intended for already-accessible, already-plain files. Container inspection is metadata-only. No protected-content decryption or key extraction is implemented by the Android launcher.
+
+
+Current launcher details and v0.15.0 guided setup are documented in [`launcher/README.md`](launcher/README.md).

@@ -16,8 +16,6 @@ class MainActivity : Activity() {
     private val selected = mutableMapOf<Int, Uri>()
     private lateinit var report: TextView
     private val nsp = 10
-    private val firmware = 11
-    private val keys = 12
     private val assets = 13
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -34,12 +32,13 @@ class MainActivity : Activity() {
         panel.addView(heading("ARM Recomp Launcher", 25f))
         panel.addView(heading("On-device import and recompilation workspace", 14f))
         button(panel, "Choose NSP container") { choose(nsp) }
-        button(panel, "Choose firmware file / folder") { choose(firmware) }
-        button(panel, "Choose prod.keys file") { choose(keys) }
         button(panel, "Choose already-accessible game assets folder") { chooseFolder(assets) }
         button(panel, "Validate selected inputs") { validateInputs() }
         button(panel, "Inspect NSP / conversion readiness") { inspectNsp() }
         button(panel, "Game files") { startActivity(Intent(this, GameFilesActivity::class.java)) }
+        button(panel, "Guided setup (already-decrypted dump)") {
+            startActivity(Intent(this, GuidedSetupActivity::class.java))
+        }
         button(panel, "Diagnostics & graphics test") { startActivity(Intent(this, DiagnosticsActivity::class.java)) }
         button(panel, "Run engine self-test") { selfTest() }
         button(panel, "Run recompiled game (image.bin)") { runGame() }
@@ -88,14 +87,14 @@ class MainActivity : Activity() {
     }
 
     private fun label(code: Int) = when (code) {
-        nsp -> "NSP"; firmware -> "Firmware"; keys -> "prod.keys"; assets -> "Assets folder"
+        nsp -> "NSP"; assets -> "Assets folder"
         else -> "File"
     }
 
     private fun validateInputs() {
         io.execute {
             val lines = mutableListOf<String>()
-            listOf(nsp, firmware, keys, assets).forEach { code ->
+            listOf(nsp, assets).forEach { code ->
                 val uri = selected[code]
                 if (uri == null) {
                     lines += "${label(code)}: not selected"
@@ -109,7 +108,7 @@ class MainActivity : Activity() {
                 }
             }
             lines += ""
-            lines += "Security note: this validation checks selection, access and basic file metadata only. It does not inspect, display, or use cryptographic key values."
+            lines += "Security note: this validation checks selection, access and basic file metadata only. It does not read cryptographic keys or decrypt game containers."
             runOnUiThread { report.text = lines.joinToString("\n") }
         }
     }

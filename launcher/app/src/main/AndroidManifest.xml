@@ -9,6 +9,7 @@
         </activity>
         <activity android:name=".DiagnosticsActivity" android:exported="false"/>
         <activity android:name=".GameFilesActivity" android:exported="false"/>
+        <activity android:name=".GuidedSetupActivity" android:exported="false"/>
         <activity android:name=".RomFsBrowserActivity" android:exported="false"/>
     </application>
 </manifest>
