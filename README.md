@@ -23,7 +23,7 @@ Open `launcher/` as the Gradle project or run `gradle assembleDebug` from that d
 The app is intended for already-accessible, already-plain files. Container inspection is metadata-only. No protected-content decryption or key extraction is implemented by the Android launcher.
 
 
-Current launcher details and v0.15.0 guided setup are documented in [`launcher/README.md`](launcher/README.md).
+Current launcher details, Guided Setup, and the v0.18.0 mobile compilation workflow are documented in [`launcher/README.md`](launcher/README.md).
 
 
-The v0.17.0 milestone adds `tools/build_android_module.py`, which uses an installed Android NDK on a PC to compile the lifter's generated C++ into an ARM64 shared module, and an Android loader that validates ABI v1 and registers the generated function table. It does not compile C++ on the phone and does not make the game playable. See `launcher/README.md` for the workflow and limitations.
+The v0.18.0 milestone adds an on-device compile option: the launcher exports generated C++ to shared storage and asks Termux to compile it locally with its ARM64 `clang++` toolchain. This requires Termux and its clang package; the compiler is not embedded in the APK. The older PC/NDK build script remains available. A successful module build does not complete the graphics, audio, input, Horizon services, or BOTW startup path. See `launcher/README.md` and `launcher/MOBILE-COMPILE-v0.18.0.md` for setup and limitations.
