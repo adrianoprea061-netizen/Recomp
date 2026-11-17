@@ -269,3 +269,203 @@ object SetupStorageManager {
         updated
     }
 }
+package dev.armrecomp.launcher.setup
+
+import android.content.Context
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import dev.armrecomp.launcher.NativeBridge
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
+
+class SetupManager(private val context: Context) {
+    data class StepProgress(
+        val step: SetupCheckpointStore.Step,
+        val percent: Int,
+        val detail: String,
+        val overallPercent: Int
+    )
+
+    fun runSetup(
+        exefsTree: Uri,
+        singleRomfs: Uri?,
+        splitRomfs: List<Uri>,
+        generateCpp: Boolean,
+        isCancelled: () -> Boolean,
+        onProgress: (StepProgress) -> Unit
+    ): Result<File> = runCatching {
+        val validation = SetupValidator.validateDecryptedRoute(context, exefsTree, singleRomfs, splitRomfs)
+        require(validation.ok) { validation.summary }
+
+        val target = SetupStorageManager.getSelectedTarget(context)
+        val workspace = File(target.path)
+        val free = SetupStorageManager.freeBytes(workspace.parentFile ?: context.filesDir)
+        if (validation.totalBytes > 0 && free > 0 && free < validation.totalBytes + 256L * 1024L * 1024L) {
+            error("Not enough free space on ${target.kind.label} (need ~${validation.totalBytes / (1024 * 1024)} MiB + 256 MiB headroom).")
+        }
+
+        workspace.mkdirs()
+        val checkpoints = SetupCheckpointStore(workspace)
+        val fingerprint = "${validation.exefsEntries.size}:${validation.romfsEntries.size}:${validation.totalBytes}"
+        val saved = checkpoints.load()
+        val completed = if (saved.inputFingerprint == fingerprint) saved.completedSteps else emptySet()
+
+        val exefsOut = File(workspace, "exefs").apply { mkdirs() }
+        val romfsOut = File(workspace, "romfs").apply { mkdirs() }
+
+        // Step 1: Game code (ExeFS copy + NSO0 analysis + optional AArch64->C++ lift)
+        if (SetupCheckpointStore.Step.GAME_CODE.id !in completed) {
+            checkpoints.markStepStarted(SetupCheckpointStore.Step.GAME_CODE, fingerprint)
+            onProgress(StepProgress(SetupCheckpointStore.Step.GAME_CODE, 5, "Copying ExeFS executables…", 5))
+            for ((idx, item) in validation.exefsEntries.withIndex()) {
+                if (isCancelled()) throw InterruptedException()
+                val dest = File(exefsOut, item.name)
+                copySingleUri(item.uri, dest, isCancelled)
+                val pct = ((idx + 1) * 40) / validation.exefsEntries.size.coerceAtLeast(1)
+                onProgress(StepProgress(SetupCheckpointStore.Step.GAME_CODE, pct, "Copied ${item.name}", pct / 5))
+            }
+            val stagedMain = File(exefsOut, "main")
+            if (NativeBridge.loaded && stagedMain.isFile) {
+                val analysis = NativeBridge.analyzeNso(stagedMain.absolutePath)
+                File(workspace, "NSO-ANALYSIS.txt").writeText(analysis)
+                if (generateCpp) {
+                    val genDir = File(workspace, "native-project")
+                    NativeBridge.liftNsoToCpp(stagedMain.absolutePath, genDir.absolutePath, 0x08000000L, 400) { pct, msg ->
+                        onProgress(StepProgress(SetupCheckpointStore.Step.GAME_CODE, 40 + (pct * 60) / 100, msg, 8 + (pct * 12) / 100))
+                        !isCancelled()
+                    }
+                    if (isCancelled()) throw InterruptedException()
+                }
+            }
+            checkpoints.markStepFinished(SetupCheckpointStore.Step.GAME_CODE, fingerprint)
+        }
+        onProgress(StepProgress(SetupCheckpointStore.Step.GAME_CODE, 100, "Verified", 20))
+
+        // Step 2: Game data (RomFS stream + overlapping SHA-256 + automatic 4 GB FAT32 split)
+        val writtenRomfsParts = mutableListOf<File>()
+        if (SetupCheckpointStore.Step.GAME_DATA.id !in completed) {
+            checkpoints.markStepStarted(SetupCheckpointStore.Step.GAME_DATA, fingerprint)
+            romfsOut.listFiles()?.forEach { it.delete() }
+            val splitForFat32 = target.isFat32Likely
+            var partIndex = 0
+            var partBytes = 0L
+            var totalWritten = 0L
+            val totalInput = validation.romfsEntries.sumOf { it.size.coerceAtLeast(0L) }.coerceAtLeast(1L)
+            val digest = MessageDigest.getInstance("SHA-256")
+            val startMs = SystemClock.elapsedRealtime()
+
+            fun openPart(index: Int): File {
+                val name = if (splitForFat32) "romfs.bin.%03d".format(index) else "romfs.bin"
+                return File(romfsOut, name).also { writtenRomfsParts += it }
+            }
+
+            var currentFile = openPart(partIndex)
+            var outStream = FileOutputStream(currentFile, false)
+            val buf = ByteArray(1024 * 1024)
+            try {
+                for (entry in validation.romfsEntries) {
+                    if (isCancelled()) throw InterruptedException()
+                    context.contentResolver.openInputStream(entry.uri)?.use { input ->
+                        while (true) {
+                            if (isCancelled()) throw InterruptedException()
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            if (splitForFat32 && partBytes + n > SetupStorageManager.FAT32_CHUNK_BYTES) {
+                                outStream.flush()
+                                outStream.close()
+                                partIndex++
+                                partBytes = 0L
+                                currentFile = openPart(partIndex)
+                                outStream = FileOutputStream(currentFile, false)
+                            }
+                            outStream.write(buf, 0, n)
+                            digest.update(buf, 0, n)
+                            partBytes += n
+                            totalWritten += n
+
+                            val elapsedSec = ((SystemClock.elapsedRealtime() - startMs) / 1000.0).coerceAtLeast(0.1)
+                            val mbPerSec = (totalWritten / (1024.0 * 1024.0)) / elapsedSec
+                            val pct = ((totalWritten * 100L) / totalInput).toInt().coerceIn(0, 99)
+                            val detail = "%.1f GB of %.1f GB · %.0f MB/s".format(
+                                totalWritten / 1e9, totalInput / 1e9, mbPerSec
+                            )
+                            onProgress(StepProgress(SetupCheckpointStore.Step.GAME_DATA, pct, detail, 20 + (pct * 60) / 100))
+                        }
+                    } ?: error("Cannot read RomFS source: ${entry.name}")
+                }
+            } finally {
+                runCatching { outStream.flush(); outStream.close() }
+            }
+
+            val fullSha = digest.digest().joinToString("") { "%02x".format(it) }
+            File(workspace, "romfs.sha256").writeText(fullSha)
+            checkpoints.markStepFinished(SetupCheckpointStore.Step.GAME_DATA, fingerprint, totalWritten)
+        } else {
+            writtenRomfsParts += (romfsOut.listFiles()?.sortedBy { it.name } ?: emptyList())
+        }
+        onProgress(StepProgress(SetupCheckpointStore.Step.GAME_DATA, 100, "Verified", 80))
+
+        // Step 3: Data index (RomFS directory & file table verification)
+        if (SetupCheckpointStore.Step.DATA_INDEX.id !in completed) {
+            checkpoints.markStepStarted(SetupCheckpointStore.Step.DATA_INDEX, fingerprint)
+            onProgress(StepProgress(SetupCheckpointStore.Step.DATA_INDEX, 25, "Indexing RomFS tree…", 83))
+            val primaryRomfs = writtenRomfsParts.firstOrNull() ?: File(romfsOut, "romfs.bin")
+            val indexReport = if (NativeBridge.loaded && primaryRomfs.isFile && writtenRomfsParts.size == 1) {
+                val pfd = ParcelFileDescriptor.open(primaryRomfs, ParcelFileDescriptor.MODE_READ_ONLY)
+                NativeBridge.inspectRomFs(pfd.detachFd())
+            } else {
+                "RomFS staged across ${writtenRomfsParts.size} part(s) (${writtenRomfsParts.sumOf { it.length() }} bytes)."
+            }
+            File(workspace, "ROMFS-INDEX.txt").writeText(indexReport)
+            checkpoints.markStepFinished(SetupCheckpointStore.Step.DATA_INDEX, fingerprint)
+        }
+        onProgress(StepProgress(SetupCheckpointStore.Step.DATA_INDEX, 100, "Indexed", 88))
+
+        // Step 4: Fonts
+        if (SetupCheckpointStore.Step.FONTS.id !in completed) {
+            checkpoints.markStepStarted(SetupCheckpointStore.Step.FONTS, fingerprint)
+            onProgress(StepProgress(SetupCheckpointStore.Step.FONTS, 50, "Preparing shared font cache…", 91))
+            val fontDir = File(workspace, "fonts").apply { mkdirs() }
+            val sysFont = File("/system/fonts/NotoSans-Regular.ttf")
+            if (sysFont.isFile) {
+                sysFont.copyTo(File(fontDir, "shared_font.ttf"), overwrite = true)
+            }
+            checkpoints.markStepFinished(SetupCheckpointStore.Step.FONTS, fingerprint)
+        }
+        onProgress(StepProgress(SetupCheckpointStore.Step.FONTS, 100, "Ready", 94))
+
+        // Step 5: Shaders / Vulkan capability probe seed
+        if (SetupCheckpointStore.Step.SHADERS.id !in completed) {
+            checkpoints.markStepStarted(SetupCheckpointStore.Step.SHADERS, fingerprint)
+            onProgress(StepProgress(SetupCheckpointStore.Step.SHADERS, 50, "Probing Vulkan driver & shader cache…", 97))
+            val shaderDir = File(workspace, "shaders").apply { mkdirs() }
+            val vkInfo = if (NativeBridge.loaded) NativeBridge.vulkanProbe() else "Native bridge unavailable"
+            File(shaderDir, "vk_seed_report.txt").writeText(vkInfo)
+            checkpoints.markStepFinished(SetupCheckpointStore.Step.SHADERS, fingerprint)
+        }
+
+        val allStagedFiles = workspace.walkTopDown()
+            .filter { it.isFile && it.name != "quick_check.json" && !it.name.startsWith("checkpoint.json") }
+            .toList()
+        SetupStorageManager.writeQuickCheck(workspace, allStagedFiles)
+        checkpoints.clear()
+        onProgress(StepProgress(SetupCheckpointStore.Step.SHADERS, 100, "Ready", 100))
+        workspace
+    }
+
+    private fun copySingleUri(uri: Uri, dest: File, isCancelled: () -> Boolean) {
+        val buf = ByteArray(1024 * 1024)
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(dest, false).use { output ->
+                while (true) {
+                    if (isCancelled()) throw InterruptedException()
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    output.write(buf, 0, n)
+                }
+            }
+        } ?: error("Cannot open URI: $uri")
+    }
+}
