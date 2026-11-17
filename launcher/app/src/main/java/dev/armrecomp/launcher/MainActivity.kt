@@ -165,7 +165,6 @@ class MainActivity : Activity() {
         }
     }
 
-
     private fun buildOnDevice() {
         val folder = selected[assets]
         if (folder == null) { report.text = "Choose your decrypted dump folder first (Game files folder)."; return }
@@ -206,9 +205,3 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 }
-<activity android:name=".GraphicsSettingsActivity" android:exported="false" />
-<service
-    android:name=".setup.SetupForegroundService"
-    android:exported="false"
-    android:foregroundServiceType="dataSync" />
-    
