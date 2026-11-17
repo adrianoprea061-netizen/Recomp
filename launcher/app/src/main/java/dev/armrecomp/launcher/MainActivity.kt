@@ -206,3 +206,9 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 }
+<activity android:name=".GraphicsSettingsActivity" android:exported="false" />
+<service
+    android:name=".setup.SetupForegroundService"
+    android:exported="false"
+    android:foregroundServiceType="dataSync" />
+    
