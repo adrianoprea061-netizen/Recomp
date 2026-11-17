@@ -1,4 +1,4 @@
-# ARM Recomp Launcher: single APK (v0.16.0)
+# ARM Recomp Launcher: single APK (v0.19.0)
 
 One APK (`dev.armrecomp.launcher`) with a Kotlin launcher and one native library, `libarmrecomp_native.so`:
 
@@ -14,14 +14,15 @@ One APK (`dev.armrecomp.launcher`) with a Kotlin launcher and one native library
 - **Diagnostics & graphics test:** device and process RAM, GL ES / Vulkan info, a live Canvas surface test with FPS and worst frame time, the 4 GiB guest memory map, SVC call counts, last runtime error and guest debug output. Refreshes every second, also while the game runs.
 
 ## Build and test on a device
-1. On your PC run the recompiler as usual, producing `out/src/*.cpp` and `out/image.bin`.
-2. `python tools/prepare_android.py out/ --target launcher`
-3. `cd launcher && gradle assembleDebug` (JDK 17, Android SDK 35, NDK 27.2.12479018, CMake 3.22.1). Without step 2 you get an APK with an empty function table; the app says so.
-4. `adb install -r app/build/outputs/apk/debug/app-debug.apk`
-5. `adb push out/image.bin /sdcard/Android/data/dev.armrecomp.launcher/files/image.bin`
-6. Open the app, then **Diagnostics & graphics test**, then **Run recompiled game**. Watch the SVC table and "Last error": the first unimplemented call or instruction ends the run with a precise message.
+1. For development of the APK itself, Android Studio/Gradle/SDK/NDK are still needed somewhere to produce the APK. Once the APK is installed, the end-user game workflow (dump selection, lifting, C++ generation and native compilation) can run on the phone without a PC. The on-phone C++ compiler is supplied by Termux, not embedded in the APK.
 
 `adb logcat -s armrecomp botw_rt botw_hle` shows the same messages.
+
+
+## Fully phone-side ARM64 compilation (v0.19.0)
+The Guided Setup screen exports generated C++ and the current runtime sources, then compiles them **on the Android phone** using Termux clang. No PC, remote build server, Android Studio or PC-side NDK is required. Termux is a one-time on-phone dependency: install it, run `pkg update && pkg install clang binutils`, then `termux-setup-storage`; enable Termux's **Allow external apps to run commands** option. After C++ generation, tap **Compile generated C++ + runtime on this phone** and choose a folder under internal shared storage (for example `Download`). The script compiles generated translation units plus `runtime/rt.cpp` (which includes the current kernel and RomFS HLE implementation), links the shared library with Android logging, and rejects unresolved symbols. It creates `build/libarmrecomp_game.so`; import it using the main screen's compiled-module button.
+
+Compilation is local to the phone and may be slow or memory-intensive. This is not a compiler embedded in the APK: Termux supplies clang. The runtime is still experimental and lacks complete Horizon services, Vulkan rendering/shader translation, audio, controller input and game startup compatibility. A successful compile is not a playable BOTW port.
 
 ## Known limits
 Threads, events, mutex / condition-variable arbitration, the address arbiter and IPC to `sm:` exist, but no game-facing services (fs, hid, vi, nvdrv, audio, ...) and no graphics or audio output, so a real game stops at the first service it asks for. The Diagnostics screen shows exactly which one under "IPC / services". The lifter covers integer ops, scalar FP and a NEON subset; the recompiler prints what is still not lifted.

@@ -46,6 +46,8 @@ class GuidedSetupActivity : Activity() {
     private lateinit var start: Button
     private lateinit var cancel: Button
     private lateinit var generateCpp: CheckBox
+    private lateinit var compileMobile: Button
+    @Volatile private var generatedProject: File? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -120,10 +122,18 @@ class GuidedSetupActivity : Activity() {
             }
         }
         root.addView(cancel, fullWidth())
+        compileMobile = Button(this).apply {
+            text = "Compile generated C++ + runtime on this phone"
+            isEnabled = false
+            setOnClickListener { chooseMobileBuildFolder() }
+        }
+        root.addView(compileMobile, fullWidth())
         root.addView(label(
-            "Important: this is a safe import and analysis workflow, not a game compiler. " +
-                "It does not use prod.keys, decrypt NSP/NCA files, generate C++ from the game, " +
-                "compile a native game library, or make BOTW playable."
+            "Mobile compilation runs entirely on this Android device using Termux clang (install Termux once; " +
+                "no PC, remote server, Android Studio or PC-side NDK is required). The launcher exports " +
+                "generated C++ plus the current native runtime sources and starts the local build. " +
+                "No prod.keys are used and NSP/NCA files are not decrypted. The runtime is experimental; " +
+                "graphics, complete Horizon services, audio and input are still missing."
         ))
         setContentView(ScrollView(this).apply { addView(root) })
     }
@@ -185,6 +195,26 @@ class GuidedSetupActivity : Activity() {
                 splitRomfs = emptyList()
                 romfsLabel.text = "Single RomFS image selected: ${displayName(uri)}"
             }
+            REQ_MOBILE_EXPORT -> {
+                val uri = data.data ?: return
+                val project = generatedProject ?: run {
+                    status.text = "Generated C++ project is no longer available. Run setup again."
+                    return
+                }
+                try { contentResolver.takePersistableUriPermission(uri, flags) } catch (_: Exception) {}
+                setControls(false)
+                status.text = "Exporting C++ project to shared storage and starting the on-device compiler…"
+                io.execute {
+                    val result = try { MobileBuildBridge.exportAndLaunch(this, uri, project).message }
+                    catch (e: Exception) { "Mobile build export failed: ${e.message ?: e.javaClass.simpleName}" }
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            status.text = result
+                            setControls(true)
+                        }
+                    }
+                }
+            }
             REQ_SPLIT -> {
                 val uris = mutableListOf<Uri>()
                 data.clipData?.let { clip ->
@@ -212,6 +242,8 @@ class GuidedSetupActivity : Activity() {
             return
         }
         val requestCppGeneration = generateCpp.isChecked
+        generatedProject = null
+        compileMobile.isEnabled = false
         cancelled = false
         busy = true
         setControls(false)
@@ -232,6 +264,7 @@ class GuidedSetupActivity : Activity() {
                 if (!isFinishing && !isDestroyed) {
                     status.text = result
                     setControls(true)
+                    compileMobile.isEnabled = generatedProject?.isDirectory == true
                 }
             }
         }
@@ -244,6 +277,19 @@ class GuidedSetupActivity : Activity() {
         generateCpp.isEnabled = enabled
         start.isEnabled = enabled
         cancel.isEnabled = !enabled
+        compileMobile.isEnabled = enabled && generatedProject?.isDirectory == true
+    }
+
+    private fun chooseMobileBuildFolder() {
+        val project = generatedProject
+        if (project == null || !project.isDirectory) {
+            status.text = "Generate C++ first by enabling the experimental lifter and completing Guided Setup."
+            return
+        }
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        startActivityForResult(intent, REQ_MOBILE_EXPORT)
     }
 
     private fun prepareWorkspace(
@@ -355,6 +401,8 @@ class GuidedSetupActivity : Activity() {
                 "Lifting failed. Check native logs and the NSO input; no compiled library was produced."
             }
         }
+        generatedProject = if (liftSucceeded && File(generatedDir, "src/table.cpp").isFile &&
+            File(generatedDir, "image.bin").isFile) generatedDir else null
         val liftReport = File(generatedDir, "LIFT-REPORT.txt")
         val manifest = buildString {
             appendLine("ARM Recomp Launcher guided setup")
@@ -511,6 +559,7 @@ class GuidedSetupActivity : Activity() {
         private const val REQ_EXEFS = 501
         private const val REQ_ROMFS = 502
         private const val REQ_SPLIT = 503
+        private const val REQ_MOBILE_EXPORT = 504
         private const val MIN_NSO_BYTES = 64L * 1024L
         private const val MAX_EXEFS_FILES = 256
     }
